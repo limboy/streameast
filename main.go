@@ -274,7 +274,7 @@ func showMainWindow() {
 // menu, to get the game list back once its window is closed.
 func appMenu() *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
-		{Role: mygo.RoleAppMenu},
+		applicationMenu(),
 		{Label: "File", Submenu: []*mygo.MenuItem{
 			{
 				Label:       "Show Main Window",
@@ -291,6 +291,7 @@ func appMenu() *mygo.Menu {
 }
 
 func main() {
+	configureUpdates()
 	nba := &NBA{}
 	mygo.Bind(nba)
 	mygo.App.SetMenu(appMenu())

@@ -3,3 +3,8 @@ node_modules/
 /build/
 /.mygo/
 mygo_windows_*.syso
+.DS_Store
+/.release/
+mygo-update.key
+*.p12
+*.p8
