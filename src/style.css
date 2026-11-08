@@ -182,6 +182,25 @@ button {
 }
 
 #games {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+
+.group-title .count {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 14px;

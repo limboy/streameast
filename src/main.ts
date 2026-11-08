@@ -57,6 +57,18 @@ function card(game: Game) {
   return c;
 }
 
+// A heading and its grid of cards, for one slice of today's games.
+function gameGroup(title: string, games: Game[]) {
+  if (!games.length) return null;
+  const section = el("section", "group");
+  const head = el("h2", "group-title");
+  head.append(el("span", "", title), el("span", "count muted", String(games.length)));
+  const grid = el("div", "grid");
+  grid.append(...games.map(card));
+  section.append(head, grid);
+  return section;
+}
+
 const SCHEDULE_DAYS = 3;
 
 const detailOverlay = $<HTMLDialogElement>("#detail");
@@ -326,8 +338,16 @@ async function refresh() {
       (g) => g.live || dayKey(new Date(g.start * 1000)) === today,
     );
     $("#error").hidden = true;
+    // The games still going, and still to come, stay apart from the ones
+    // that are over, which are only there for their box score.
     const list = $("#games");
-    list.replaceChildren(...games.map(card));
+    const ongoing = games.filter((g) => !g.final);
+    const finished = games.filter((g) => g.final);
+    const groups = [
+      gameGroup("Live & Upcoming", ongoing),
+      gameGroup("Final", finished),
+    ].filter((g): g is HTMLElement => g !== null);
+    list.replaceChildren(...groups);
     // With nothing to watch, the schedule moves up.
     list.hidden = !games.length;
     lastRefreshed = new Date();
