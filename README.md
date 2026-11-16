@@ -5,6 +5,7 @@ A desktop app for NBA streams, live scores, and schedules. Built with Go, [MyGo]
 ## Features
 
 - Switch StreamEast mirrors with automatic source speed tests.
+- Keep scores and schedules available when a streaming source is unavailable or requires browser verification.
 - View today's games grouped into **Live & Upcoming** and **Final**, with scores, stats, and top performers for finished games.
 - Watch in an integrated player with stream switching, ad blocking, and fullscreen support.
 - Check a three-day schedule with local start times and TV networks.
@@ -27,6 +28,8 @@ bun run dev
 ```
 
 This launches the desktop app with live reload.
+
+If a source requires browser verification, click **Verify source** and complete the check in the window that opens. The app then reuses that browser session for stream listings and playback. Sources that need verification are labeled in the source menu; scores and schedules remain available from ESPN while streams are blocked.
 
 | Command | Purpose |
 | --- | --- |

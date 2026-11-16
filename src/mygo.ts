@@ -16,7 +16,7 @@ export interface DetailStat {
   awayValue: number;
 }
 
-/** Domain is a site that answered with NBA games. */
+/** Domain is the result of checking a streaming source. */
 export interface Domain {
   /** the origin it ended at, e.g. "https://v2.streameast.ga" */
   site: string;
@@ -27,6 +27,9 @@ export interface Domain {
   /** how long the NBA page took, in milliseconds */
   latency: number;
   games: number;
+  available: boolean;
+  needsVerification: boolean;
+  error: string;
 }
 
 /** Game is an NBA game listed by the site. */
@@ -74,6 +77,14 @@ export interface GameDetail {
   stats: DetailStat[];
   homeLeaders: Leader[];
   awayLeaders: Leader[];
+}
+
+/** GameList keeps scores available when the selected streaming source fails. */
+export interface GameList {
+  games: Game[];
+  site: string;
+  sourceError: string;
+  needsVerification: boolean;
 }
 
 /** Leader is a team's best player in one category. */
@@ -140,16 +151,16 @@ export const NBA = {
   },
   /**
    * Domains checks the known domains, and the current one, at once, and lists
-   * those that work, fastest first.
+   * their availability, with working sources first.
    */
   domains(): Promise<Domain[]> {
     return call("NBA.Domains");
   },
   /**
-   * Games lists today's NBA games — live, still to come, and finished — from
-   * the site and ESPN, live ones first.
+   * Games lists today's NBA games from the site and ESPN independently, and
+   * reports source failures separately so scores remain available.
    */
-  games(): Promise<Game[]> {
+  games(): Promise<GameList> {
     return call("NBA.Games");
   },
   /** Schedule lists the games of the next few days, from ESPN. */
@@ -166,6 +177,13 @@ export const NBA = {
   /** Settings returns the current settings. */
   settings(): Promise<Settings> {
     return call("NBA.Settings");
+  },
+  /**
+   * VerifySource opens the source in the app's browser so the user can complete
+   * its verification. Subsequent list requests use that same browser session.
+   */
+  verifySource(site: string): Promise<Settings> {
+    return call("NBA.VerifySource", site);
   },
   /**
    * Watch opens the game in a player window, or brings its window forward

@@ -1,5 +1,5 @@
 // NBA is generated from the Go code by `mygo generate`.
-import { NBA, type Domain, type Game, type GameDetail, type Leader, type ScheduledGame, type Team } from "./mygo";
+import { NBA, type Game, type GameDetail, type Leader, type ScheduledGame, type Team } from "./mygo";
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
@@ -41,7 +41,8 @@ function card(game: Game) {
   const c = el("button", "game" + state);
   c.title = game.final
     ? `Final: ${game.away.name} ${game.away.score} – ${game.home.score} ${game.home.name}`
-    : `Watch ${game.away.name} @ ${game.home.name}`;
+    : game.path ? `Watch ${game.away.name} @ ${game.home.name}` : "Stream unavailable";
+  c.disabled = !game.final && !game.path;
   const head = el("div", "head");
   if (game.live) {
     head.append(el("span", "pill", "LIVE"), el("span", "status", game.status));
@@ -53,6 +54,7 @@ function card(game: Game) {
     head.append(el("span", "status", startTime(game)));
   }
   c.append(head, team(game.away, "away"), team(game.home, "home"));
+  if (!game.final && !game.path) c.append(el("span", "stream-status muted", "Stream unavailable"));
   c.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
   return c;
 }
@@ -290,10 +292,26 @@ async function loadSchedule() {
 const refreshBtn = $<HTMLButtonElement>("#refresh");
 const refreshTooltip = $<HTMLSpanElement>("#refresh-tooltip");
 const sourceSelect = $<HTMLSelectElement>("#source-select");
+const sourceStatus = $("#source-status");
+const sourceMessage = $("#source-message");
+const verifyBtn = $<HTMLButtonElement>("#verify-source");
 
 let lastRefreshed: Date | null = null;
 let loadingRefreshes = 0;
 let gamesLoading = false;
+let gamesRequest = 0;
+let sourceRevision = 0;
+let verificationSite = "";
+
+function showSourceStatus(site: string, error: string, verification: boolean) {
+  sourceStatus.hidden = !error;
+  sourceMessage.textContent = error
+    ? `${new URL(site).host}: ${verification ? "complete browser verification to load streams" : "streams are unavailable"}. Scores and schedules are from ESPN.`
+    : "";
+  sourceMessage.title = error;
+  verificationSite = verification ? site : "";
+  verifyBtn.hidden = !verification;
+}
 
 function updateRefreshTooltip() {
   if (gamesLoading || loadingRefreshes > 0) {
@@ -325,8 +343,10 @@ function setBusy(busy: boolean) {
   updateRefreshTooltip();
 }
 
-async function refresh() {
-  if (gamesLoading) return;
+async function refresh(force = false) {
+  if (gamesLoading && !force) return;
+  const request = ++gamesRequest;
+  const revision = sourceRevision;
   gamesLoading = true;
   setBusy(true);
   try {
@@ -334,7 +354,12 @@ async function refresh() {
     // that ended. The site also lists tomorrow's, which the schedule below
     // shows instead.
     const today = dayKey(new Date());
-    const games = (await NBA.games()).filter(
+    const result = await NBA.games();
+    if (request !== gamesRequest || revision !== sourceRevision) return;
+    activeSite = result.site;
+    renderSourceOptions(currentSources, activeSite);
+    showSourceStatus(result.site, result.sourceError, result.needsVerification);
+    const games = result.games.filter(
       (g) => g.live || dayKey(new Date(g.start * 1000)) === today,
     );
     $("#error").hidden = true;
@@ -352,10 +377,11 @@ async function refresh() {
     list.hidden = !games.length;
     lastRefreshed = new Date();
   } catch (err) {
+    if (request !== gamesRequest || revision !== sourceRevision) return;
     $("#error").textContent = `Couldn't load games: ${err instanceof Error ? err.message : err}. Check or switch the source.`;
     $("#error").hidden = false;
   } finally {
-    gamesLoading = false;
+    if (request === gamesRequest) gamesLoading = false;
     setBusy(false);
   }
 }
@@ -364,6 +390,9 @@ interface SourceItem {
   site: string;
   host: string;
   latency?: number;
+  available?: boolean;
+  needsVerification?: boolean;
+  error?: string;
 }
 
 const DEFAULT_SOURCES: SourceItem[] = [
@@ -376,6 +405,8 @@ let activeSite = "https://v2.streameast.ga";
 let currentSources: SourceItem[] = [...DEFAULT_SOURCES];
 
 function sourceLabel(s: SourceItem): string {
+  if (s.needsVerification) return `${s.host} · verification required`;
+  if (s.available === false) return `${s.host} · unavailable`;
   if (s.latency !== undefined) {
     return `${s.host} · ${s.latency} ms`;
   }
@@ -383,6 +414,9 @@ function sourceLabel(s: SourceItem): string {
 }
 
 function renderSourceOptions(sources: SourceItem[], currentSite: string) {
+  if (!sources.some((s) => s.site === currentSite)) {
+    sources = [...sources, { site: currentSite, host: new URL(currentSite).host }];
+  }
   const existingOptions = Array.from(sourceSelect.options);
   const sameKeys =
     existingOptions.length === sources.length &&
@@ -425,7 +459,7 @@ async function updateSources() {
   setBusy(true);
   try {
     const domains = await NBA.domains();
-    if (domains && domains.length) {
+    if (domains) {
       const merged: SourceItem[] = DEFAULT_SOURCES.map((def) => {
         const live = domains.find((d) => d.site === def.site || d.host === def.host);
         if (live) {
@@ -433,9 +467,12 @@ async function updateSources() {
             site: live.site,
             host: live.host,
             latency: live.latency,
+            available: live.available,
+            needsVerification: live.needsVerification,
+            error: live.error,
           };
         }
-        return def;
+        return { ...def, available: false };
       });
 
       for (const d of domains) {
@@ -444,6 +481,9 @@ async function updateSources() {
             site: d.site,
             host: d.host,
             latency: d.latency,
+            available: d.available,
+            needsVerification: d.needsVerification,
+            error: d.error,
           });
         }
       }
@@ -460,19 +500,54 @@ async function updateSources() {
 }
 
 async function useSite(site: string) {
+  sourceRevision++;
+  sourceSelect.disabled = true;
+  setBusy(true);
   try {
     const s = await NBA.setSite(site);
     activeSite = s.site;
     $("#error").hidden = true;
     renderSourceOptions(currentSources, activeSite);
-    await refresh();
+    await refresh(true);
     return true;
   } catch (err) {
-    $("#error").textContent = `Couldn't connect to ${site}: ${err instanceof Error ? err.message : err}`;
+    const message = err instanceof Error ? err.message : String(err);
+    const source = currentSources.find((s) => s.site === site);
+    const verification = source?.needsVerification || message.includes("requires browser verification");
+    showSourceStatus(site, message, verification);
+    $("#error").textContent = `Couldn't switch to ${new URL(site).host}: ${message}`;
     $("#error").hidden = false;
     return false;
+  } finally {
+    sourceSelect.disabled = false;
+    setBusy(false);
   }
 }
+
+verifyBtn.addEventListener("click", async () => {
+  if (!verificationSite || verifyBtn.disabled) return;
+  sourceRevision++;
+  verifyBtn.disabled = true;
+  verifyBtn.textContent = "Complete verification…";
+  sourceSelect.disabled = true;
+  setBusy(true);
+  try {
+    const settings = await NBA.verifySource(verificationSite);
+    activeSite = settings.site;
+    $("#error").hidden = true;
+    renderSourceOptions(currentSources, activeSite);
+    await refresh(true);
+    await updateSources();
+  } catch (err) {
+    $("#error").textContent = err instanceof Error ? err.message : String(err);
+    $("#error").hidden = false;
+  } finally {
+    verifyBtn.disabled = false;
+    verifyBtn.textContent = "Verify source";
+    sourceSelect.disabled = false;
+    setBusy(false);
+  }
+});
 
 sourceSelect.addEventListener("change", async () => {
   const selected = sourceSelect.value;
@@ -508,12 +583,10 @@ async function initSources() {
     }
   } catch {}
   renderSourceOptions(currentSources, activeSite);
-  updateSources();
 }
 
-refresh();
 loadSchedule();
-initSources();
+initSources().then(() => triggerRefresh());
 
 // Scores and live states change: keep them fresh while the window is open.
 // The schedule is cached for 10 minutes in Go, and rolls over at midnight.

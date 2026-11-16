@@ -29,7 +29,7 @@ func (p *StreamEastProvider) DefaultSite() string {
 }
 func (p *StreamEastProvider) KnownSites() []string {
 	return []string{
-		"v2.streameast.ga", "streameast.ga", "v2.streameast.ch", "streameast.ch",
+		"v2.streameast.ga", "streameast.ga", "v2.streameast.ch", "streameast.ch", "v2.thestreameast.fun",
 		"streameast.sk", "streameast.app", "the-streameast.io", "streameast.to",
 		"streameast.gd", "streameast.xyz", "streameast.gl", "thestreameast.co",
 		"thestreameast.fun", "streameast.ec", "streameast.is",

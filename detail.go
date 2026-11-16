@@ -54,7 +54,8 @@ type Leader struct {
 func (n *NBA) Detail(ctx context.Context, game Game) (GameDetail, error) {
 	id := game.ESPNID
 	if id == "" {
-		if e, ok := matchEvent(espnToday(ctx), game); ok {
+		events, _ := espnToday(ctx)
+		if e, ok := matchEvent(events, game); ok {
 			id = e.ID
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,25 @@ var client = func() *http.Client {
 	jar, _ := cookiejar.New(nil)
 	return &http.Client{Jar: jar, Timeout: 20 * time.Second}
 }()
+
+// SourceError distinguishes a browser challenge from an unavailable source.
+type SourceError struct {
+	Host              string
+	Status            string
+	NeedsVerification bool
+}
+
+func (e *SourceError) Error() string {
+	if e.NeedsVerification {
+		return e.Host + " requires browser verification (Cloudflare)"
+	}
+	return e.Host + " answered " + e.Status
+}
+
+func needsVerification(err error) bool {
+	var sourceErr *SourceError
+	return errors.As(err, &sourceErr) && sourceErr.NeedsVerification
+}
 
 // Team is one side of a game.
 type Team struct {
@@ -66,22 +86,49 @@ func fetch(ctx context.Context, rawURL string) (*html.Node, *url.URL, error) {
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	final := resp.Request.URL
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("%s answered %s", resp.Request.URL.Host, resp.Status)
+		return nil, final, &SourceError{
+			Host: final.Host, Status: resp.Status,
+			NeedsVerification: resp.Header.Get("Cf-Mitigated") == "challenge",
+		}
 	}
 	doc, err := html.Parse(io.LimitReader(resp.Body, 8<<20))
-	return doc, resp.Request.URL, err
+	return doc, final, err
 }
 
 // FetchGames lists the NBA games on the site at base, an origin such as
 // "https://v2.streameast.ga". It also returns the origin the site redirected
 // to, as the site moves between domains.
 func FetchGames(ctx context.Context, base string) ([]Game, string, error) {
-	doc, final, err := fetch(ctx, strings.TrimRight(base, "/")+"/nba-streams/")
-	if err != nil {
-		return nil, "", err
+	if games, origin, ok, err := fetchVerifiedGames(ctx, base); ok {
+		return games, origin, err
 	}
-	return parseGames(doc, final), final.Scheme + "://" + final.Host, nil
+	doc, final, err := fetch(ctx, strings.TrimRight(base, "/")+"/nba-streams/")
+	origin := ""
+	if final != nil {
+		origin = final.Scheme + "://" + final.Host
+	}
+	if err != nil {
+		return nil, origin, err
+	}
+	games, err := parseGamesPage(doc, final)
+	return games, origin, err
+}
+
+// A successful HTTP response can still be a challenge, a parked domain, or
+// an unrelated page. An empty, recognizable game list is a healthy source.
+func parseGamesPage(doc *html.Node, final *url.URL) ([]Game, error) {
+	games := parseGames(doc, final)
+	if len(games) > 0 || first(doc, func(n *html.Node) bool { return attr(n, "id") == "se-live-matches" }) != nil {
+		return games, nil
+	}
+	if first(doc, func(n *html.Node) bool {
+		return strings.Contains(attr(n, "src"), "/cdn-cgi/challenge-platform/") || attr(n, "id") == "challenge-form"
+	}) != nil {
+		return nil, &SourceError{Host: final.Host, Status: "403 Forbidden", NeedsVerification: true}
+	}
+	return nil, fmt.Errorf("%s did not return an NBA game list", final.Host)
 }
 
 // parseGames reads the game cards of the NBA page at final.

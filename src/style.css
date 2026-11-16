@@ -177,6 +177,50 @@ button {
   opacity: 0.5;
 }
 
+.source-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.source-status[hidden] {
+  display: none;
+}
+
+.source-status button {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.source-status button:disabled {
+  cursor: wait;
+}
+
+.game:disabled {
+  cursor: default;
+}
+
+.stream-status {
+  display: block;
+  margin-top: 12px;
+  font-size: 11px;
+}
+
 .error {
   color: var(--error);
 }

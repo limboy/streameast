@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -193,9 +194,7 @@ func fetchScoreboard(ctx context.Context, date string) ([]espnEvent, error) {
 // espnToday lists the games that start today, by the user's own clock. A
 // game on today's date may be on any of three US Eastern dates, depending on
 // the user's time zone.
-func espnToday(ctx context.Context) []espnEvent {
-	// The site may answer slowly; a missing scoreboard only costs the
-	// finished games, not the list.
+func espnToday(ctx context.Context) ([]espnEvent, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -209,15 +208,19 @@ func espnToday(ctx context.Context) []espnEvent {
 		mu     sync.Mutex
 		wg     sync.WaitGroup
 		events []espnEvent
+		errs   []error
+		loaded int
 	)
 	for _, date := range dates {
 		wg.Go(func() {
 			day, err := espnScoreboard(ctx, date)
-			if err != nil {
-				return
-			}
 			mu.Lock()
 			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			loaded++
 			for _, e := range day {
 				if sameDay(e.Start, today) {
 					events = append(events, e)
@@ -226,7 +229,10 @@ func espnToday(ctx context.Context) []espnEvent {
 		})
 	}
 	wg.Wait()
-	return events
+	if loaded == 0 {
+		return nil, errors.Join(errs...)
+	}
+	return events, nil
 }
 
 // sameDay tells whether a and b fall on the same date, where the user is.
@@ -237,12 +243,8 @@ func sameDay(a, b time.Time) bool {
 	return ay == by && am == bm && ad == bd
 }
 
-// mergeToday takes the live state and scores of today's games from ESPN,
-// and keeps the finished games the site no longer lists.
-func mergeToday(ctx context.Context, games []Game) []Game {
-	return mergeEvents(espnToday(ctx), games)
-}
-
+// mergeEvents keeps stream paths for matched games and adds the scores of
+// games the source no longer lists or could not load.
 func mergeEvents(events []espnEvent, games []Game) []Game {
 	seen := map[string]bool{}
 	for i := range games {
@@ -252,7 +254,7 @@ func mergeEvents(events []espnEvent, games []Game) []Game {
 		}
 	}
 	for _, e := range events {
-		if seen[e.ID] || !e.status().isFinal() {
+		if seen[e.ID] {
 			continue
 		}
 		if g, ok := gameFromEvent(e); ok {
@@ -353,23 +355,30 @@ func applyEvent(game *Game, e espnEvent) {
 	}
 }
 
-// gameFromEvent builds the card of a finished game the site no longer lists.
+// gameFromEvent builds a score card without a stream URL. The frontend only
+// offers playback for games that also have a path from the streaming site.
 func gameFromEvent(e espnEvent) (Game, bool) {
 	c, ok := e.comp()
 	if !ok {
 		return Game{}, false
 	}
-	g := Game{ID: e.ID, ESPNID: e.ID, Start: e.Start.Unix(), Final: true, Status: "Final"}
-	if detail := e.status().Type.Detail; detail != "" {
-		g.Status = detail
+	s := e.status()
+	g := Game{
+		ID: e.ID, ESPNID: e.ID, Start: e.Start.Unix(),
+		Live: s.Type.State == "in", Final: s.isFinal(), Status: s.Type.Detail,
+	}
+	if g.Final && g.Status == "" {
+		g.Status = "Final"
 	}
 	for _, x := range c.Competitors {
 		t := Team{
 			Name:  x.Team.DisplayName,
 			Short: x.Team.ShortDisplayName,
 			Logo:  x.Team.Logo,
-			Score: x.Score,
 			Color: espnColor(x.Team.Color),
+		}
+		if g.Live || g.Final {
+			t.Score = x.Score
 		}
 		if t.Short == "" {
 			t.Short = teamShort(t.Name)

@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+type sourceTransport func(*http.Request) (*http.Response, error)
+
+func (f sourceTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func mockSourceClient(t *testing.T, transport sourceTransport) {
+	t.Helper()
+	oldClient := client
+	client = &http.Client{Transport: transport}
+	scoreboardDays.Lock()
+	oldDays := scoreboardDays.day
+	scoreboardDays.day = map[string]espnDay{}
+	scoreboardDays.Unlock()
+	t.Cleanup(func() {
+		client = oldClient
+		scoreboardDays.Lock()
+		scoreboardDays.day = oldDays
+		scoreboardDays.Unlock()
+	})
+}
+
+func sourceResponse(req *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status, Status: http.StatusText(status), Request: req,
+		Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func sourceFixture(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("testdata/nba-streams.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestFetchGamesRecognizesSourcePages(t *testing.T) {
+	for _, tt := range []struct {
+		name, body           string
+		status               int
+		challenge, wantError bool
+	}{
+		{"Cloudflare challenge", "verification", 403, true, true},
+		{"ordinary forbidden response", "forbidden", 403, false, true},
+		{"healthy empty list", `<div id="se-live-matches"></div>`, 200, false, false},
+		{"healthy page with Cloudflare detection", `<div id="se-live-matches"></div><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>`, 200, false, false},
+		{"parked domain", `<h1>Domain for sale</h1>`, 200, false, true},
+		{"challenge with OK status", `<form id="challenge-form"></form>`, 200, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+				resp := sourceResponse(req, tt.status, tt.body)
+				if tt.challenge && tt.status != 200 {
+					resp.Header.Set("Cf-Mitigated", "challenge")
+				}
+				return resp, nil
+			})
+			games, origin, err := FetchGames(t.Context(), defaultSite)
+			if (err != nil) != tt.wantError || needsVerification(err) != tt.challenge {
+				t.Fatalf("FetchGames error = %v, verification = %v", err, needsVerification(err))
+			}
+			if origin != defaultSite || len(games) != 0 {
+				t.Fatalf("FetchGames = %d games, %q", len(games), origin)
+			}
+		})
+	}
+}
+
+func TestGamesKeepsScoresWhenSourceNeedsVerification(t *testing.T) {
+	var events []espnEvent
+	for _, state := range []string{"pre", "in", "post"} {
+		e := finalEvent(state)
+		e.Start = time.Now()
+		e.Date = e.Start.Format(time.RFC3339)
+		e.Competitions[0].Status.Type.State = state
+		e.Competitions[0].Status.Type.Completed = state == "post"
+		e.Competitions[0].Status.Type.Detail = state
+		events = append(events, e)
+	}
+	board, _ := json.Marshal(map[string]any{"events": events})
+	date := time.Now().In(eastern).Format("20060102")
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "site.api.espn.com" {
+			body := `{"events":[]}`
+			if req.URL.Query().Get("dates") == date {
+				body = string(board)
+			}
+			return sourceResponse(req, 200, body), nil
+		}
+		resp := sourceResponse(req, 403, "verification")
+		resp.Header.Set("Cf-Mitigated", "challenge")
+		return resp, nil
+	})
+	n := &NBA{settings: Settings{Site: defaultSite}}
+	result, err := n.Games(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Games) != 3 || !result.NeedsVerification || result.SourceError == "" || result.Site != defaultSite {
+		t.Fatalf("Games = %+v", result)
+	}
+	for _, g := range result.Games {
+		if g.Path != "" || g.Live != (g.ID == "in") || g.Final != (g.ID == "post") {
+			t.Errorf("score-only game has incorrect playback/state: %+v", g)
+		}
+		if g.ID == "pre" && (g.Home.Score != "" || g.Away.Score != "") {
+			t.Error("upcoming game should not show scores")
+		}
+	}
+	if n.site() != defaultSite {
+		t.Fatal("failed source changed the selected site")
+	}
+}
+
+func TestGamesHandlesEmptyAndFailedServices(t *testing.T) {
+	for _, failESPN := range []bool{false, true} {
+		t.Run(map[bool]string{false: "healthy empty lists", true: "both services failed"}[failESPN], func(t *testing.T) {
+			mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+				if failESPN {
+					return sourceResponse(req, 503, "unavailable"), nil
+				}
+				if req.URL.Host == "site.api.espn.com" {
+					return sourceResponse(req, 200, `{"events":[]}`), nil
+				}
+				return sourceResponse(req, 200, `<div id="se-live-matches"></div>`), nil
+			})
+			n := &NBA{settings: Settings{Site: defaultSite}}
+			result, err := n.Games(t.Context())
+			if (err != nil) != failESPN || result.Games == nil || len(result.Games) != 0 {
+				t.Fatalf("Games = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestDomainsReportsVerificationAndFailures(t *testing.T) {
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "v2.streameast.ga" {
+			return sourceResponse(req, 200, `<div id="se-live-matches"></div>`), nil
+		}
+		resp := sourceResponse(req, 403, "forbidden")
+		if req.URL.Host == "v2.streameast.ch" {
+			resp.Header.Set("Cf-Mitigated", "challenge")
+		}
+		return resp, nil
+	})
+	n := &NBA{settings: Settings{Site: defaultSite}}
+	domains := n.Domains(t.Context())
+	if len(domains) < 3 || domains[0].Site != defaultSite || !domains[0].Available {
+		t.Fatalf("healthy source missing or sorted behind failed sources: %+v", domains)
+	}
+	var challenge, unavailable bool
+	for _, d := range domains {
+		if d.Host == "v2.streameast.ch" {
+			challenge = d.NeedsVerification && !d.Available && d.Error != ""
+		}
+		if d.Host == "v2.thestreameast.fun" {
+			unavailable = !d.Available && !d.NeedsVerification && d.Error != ""
+		}
+	}
+	if !challenge || !unavailable {
+		t.Fatalf("missing source statuses: %+v", domains)
+	}
+}
+
+func TestGamesOldRedirectDoesNotReplaceNewSelection(t *testing.T) {
+	body := sourceFixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "site.api.espn.com":
+			return sourceResponse(req, 200, `{"events":[]}`), nil
+		case "old.streameast.test":
+			close(started)
+			<-release
+			resp := sourceResponse(req, 302, "")
+			resp.Header.Set("Location", "https://redirect.streameast.test/nba-streams/")
+			return resp, nil
+		default:
+			return sourceResponse(req, 200, body), nil
+		}
+	})
+	n := &NBA{settings: Settings{Site: "https://old.streameast.test"}}
+	done := make(chan error, 1)
+	go func() { _, err := n.Games(t.Context()); done <- err }()
+	<-started
+	n.mu.Lock()
+	n.settings.Site = "https://new.streameast.test"
+	n.mu.Unlock()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := n.site(); got != "https://new.streameast.test" {
+		t.Fatalf("old refresh replaced the user's selection with %q", got)
+	}
+}
+
+func TestBrowserGames(t *testing.T) {
+	fixture := sourceFixture(t)
+	for _, tt := range []struct {
+		name, url, body          string
+		status                   int
+		challenge, wantChallenge bool
+		wantGames                int
+	}{
+		{"verified page", defaultSite + "/nba-streams/", fixture, 200, false, false, 2},
+		{"clearance expired", defaultSite + "/nba-streams/", "verify", 403, true, true, 0},
+		{"challenge in loaded DOM", defaultSite, `<script src="/cdn-cgi/challenge-platform/test"></script>`, 0, false, true, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, _ := json.Marshal(map[string]any{"url": tt.url, "html": tt.body, "status": tt.status, "challenge": tt.challenge})
+			games, origin, err := browserGames(string(data))
+			if (err != nil) != tt.wantChallenge || needsVerification(err) != tt.wantChallenge || len(games) != tt.wantGames || origin != defaultSite {
+				t.Fatalf("browserGames = %d games, %q, %v", len(games), origin, err)
+			}
+		})
+	}
+	for _, invalid := range []any{nil, 123, "not JSON", `{"url":"about:blank"}`} {
+		if _, _, err := browserGames(invalid); err == nil {
+			t.Fatalf("accepted unreadable browser response: %v", invalid)
+		}
+	}
+}
+
+func TestSourceBrowserWaitCanBeCancelled(t *testing.T) {
+	b := &sourceBrowser{gate: make(chan struct{}), closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.acquire(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquire = %v, want cancellation", err)
+	}
+	close(b.closed)
+	if err := b.acquire(t.Context()); err == nil {
+		t.Fatal("acquired a closed source browser")
+	}
+}

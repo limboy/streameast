@@ -83,58 +83,82 @@ func (n *NBA) Settings() Settings {
 // SetSite checks that site, a domain or URL such as "streameast.ga", lists
 // NBA games, and makes it the site the app uses.
 func (n *NBA) SetSite(ctx context.Context, site string) (Settings, error) {
-	site = strings.TrimSpace(site)
-	if !strings.Contains(site, "://") {
-		site = "https://" + site
-	}
-	u, err := url.Parse(site)
-	if err != nil || u.Host == "" {
-		return n.Settings(), errors.New("that doesn't look like a domain")
+	u, err := sourceURL(site)
+	if err != nil {
+		return n.Settings(), err
 	}
 
 	p := findProvider(u.Host)
-	games, origin, err := p.FetchGames(ctx, u.Scheme+"://"+u.Host)
-	if err != nil || len(games) == 0 {
+	_, origin, err := p.FetchGames(ctx, u.Scheme+"://"+u.Host)
+	if err != nil {
 		// If preferred provider failed, try other providers in case it's a mirror of another site
 		for _, alt := range providers {
 			if alt.ID() == p.ID() {
 				continue
 			}
-			if g, o, e := alt.FetchGames(ctx, u.Scheme+"://"+u.Host); e == nil && len(g) > 0 {
+			if _, o, e := alt.FetchGames(ctx, u.Scheme+"://"+u.Host); e == nil {
 				p = alt
-				games = g
 				origin = o
 				err = nil
 				break
 			}
 		}
 	}
-	if err != nil || len(games) == 0 {
-		errMsg := "no NBA games found"
-		if err != nil {
-			errMsg = err.Error()
-		}
-		return n.Settings(), errors.New("couldn't load NBA games from " + u.Host + ": " + errMsg)
+	if err != nil {
+		return n.Settings(), err
 	}
-	n.mu.Lock()
-	n.settings.Site = origin
-	n.settings.Provider = p.ID()
-	n.save()
-	n.mu.Unlock()
-	return n.Settings(), nil
+	return n.selectSource(origin, p.ID()), nil
 }
 
-// Domain is a site that answered with NBA games.
+func sourceURL(site string) (*url.URL, error) {
+	site = strings.TrimSpace(site)
+	if !strings.Contains(site, "://") {
+		site = "https://" + site
+	}
+	u, err := url.Parse(site)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("that doesn't look like a domain")
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+func (n *NBA) selectSource(origin, provider string) Settings {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.settings.Site = origin
+	n.settings.Provider = provider
+	n.save()
+	return n.settings
+}
+
+// VerifySource opens the source in the app's browser so the user can complete
+// its verification. Subsequent list requests use that same browser session.
+func (n *NBA) VerifySource(ctx context.Context, site string) (Settings, error) {
+	u, err := sourceURL(site)
+	if err != nil {
+		return n.Settings(), err
+	}
+	origin, err := verifySource(ctx, u.String())
+	if err != nil {
+		return n.Settings(), err
+	}
+	return n.selectSource(origin, findProvider(origin).ID()), nil
+}
+
+// Domain is the result of checking a streaming source.
 type Domain struct {
-	Site     string `json:"site"`     // the origin it ended at, e.g. "https://v2.streameast.ga"
-	Host     string `json:"host"`     // "v2.streameast.ga"
-	Provider string `json:"provider"` // "StreamEast"
-	Latency  int    `json:"latency"`  // how long the NBA page took, in milliseconds
-	Games    int    `json:"games"`
+	Site              string `json:"site"`     // the origin it ended at, e.g. "https://v2.streameast.ga"
+	Host              string `json:"host"`     // "v2.streameast.ga"
+	Provider          string `json:"provider"` // "StreamEast"
+	Latency           int    `json:"latency"`  // how long the NBA page took, in milliseconds
+	Games             int    `json:"games"`
+	Available         bool   `json:"available"`
+	NeedsVerification bool   `json:"needsVerification"`
+	Error             string `json:"error"`
 }
 
 // Domains checks the known domains, and the current one, at once, and lists
-// those that work, fastest first.
+// their availability, with working sources first.
 func (n *NBA) Domains(ctx context.Context) []Domain {
 	// Working domains answer in a few seconds; dead ones hang until this.
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
@@ -160,14 +184,19 @@ func (n *NBA) Domains(ctx context.Context) []Domain {
 			start := time.Now()
 			p := findProvider(site)
 			games, origin, err := p.FetchGames(ctx, site)
-			if err != nil || len(games) == 0 {
-				return
+			if origin == "" || err != nil {
+				origin = site
 			}
 			d := Domain{
-				Site:     origin,
-				Provider: p.Name(),
-				Latency:  int(time.Since(start).Milliseconds()),
-				Games:    len(games),
+				Site:              origin,
+				Provider:          p.Name(),
+				Latency:           int(time.Since(start).Milliseconds()),
+				Games:             len(games),
+				Available:         err == nil,
+				NeedsVerification: needsVerification(err),
+			}
+			if err != nil {
+				d.Error = err.Error()
 			}
 			if u, err := url.Parse(origin); err == nil {
 				d.Host = u.Host
@@ -176,44 +205,80 @@ func (n *NBA) Domains(ctx context.Context) []Domain {
 			defer mu.Unlock()
 			// Domains that redirect to the same site count once, at their
 			// fastest.
-			if old, ok := found[origin]; !ok || d.Latency < old.Latency {
+			if old, ok := found[origin]; !ok || (d.Available && !old.Available) || (d.Available == old.Available && d.Latency < old.Latency) {
 				found[origin] = d
 			}
 		})
 	}
 	wg.Wait()
 	domains := slices.Collect(maps.Values(found))
-	slices.SortFunc(domains, func(a, b Domain) int { return a.Latency - b.Latency })
+	slices.SortFunc(domains, func(a, b Domain) int {
+		if a.Available != b.Available {
+			if a.Available {
+				return -1
+			}
+			return 1
+		}
+		return a.Latency - b.Latency
+	})
 	if domains == nil {
 		domains = []Domain{}
 	}
 	return domains
 }
 
-// Games lists today's NBA games — live, still to come, and finished — from
-// the site and ESPN, live ones first.
-func (n *NBA) Games(ctx context.Context) ([]Game, error) {
+// GameList keeps scores available when the selected streaming source fails.
+type GameList struct {
+	Games             []Game `json:"games"`
+	Site              string `json:"site"`
+	SourceError       string `json:"sourceError"`
+	NeedsVerification bool   `json:"needsVerification"`
+}
+
+// Games lists today's NBA games from the site and ESPN independently, and
+// reports source failures separately so scores remain available.
+func (n *NBA) Games(ctx context.Context) (GameList, error) {
 	site := n.site()
 	p := findProvider(site)
-	games, origin, err := p.FetchGames(ctx, site)
-	if err != nil {
-		return nil, err
+	var (
+		games               []Game
+		origin              string
+		sourceErr, scoreErr error
+		events              []espnEvent
+		wg                  sync.WaitGroup
+	)
+	wg.Go(func() {
+		sourceCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+		defer cancel()
+		games, origin, sourceErr = p.FetchGames(sourceCtx, site)
+	})
+	wg.Go(func() { events, scoreErr = espnToday(ctx) })
+	wg.Wait()
+	result := GameList{Site: site, Games: []Game{}}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
 	}
-	// Follow the site when it redirects to a new domain.
-	n.mu.Lock()
-	if origin != n.settings.Site {
-		n.settings.Site = origin
-		n.settings.Provider = p.ID()
-		n.save()
+	if sourceErr != nil {
+		result.SourceError = sourceErr.Error()
+		result.NeedsVerification = needsVerification(sourceErr)
+		if scoreErr != nil {
+			return result, errors.Join(sourceErr, scoreErr)
+		}
+	} else {
+		// A refresh started before a source change must not undo that change.
+		n.mu.Lock()
+		if n.settings.Site == site && origin != site {
+			n.settings.Site = origin
+			n.settings.Provider = p.ID()
+			n.save()
+		}
+		n.mu.Unlock()
+		result.Site = origin
 	}
-	n.mu.Unlock()
-	// The site drops a game when it ends; ESPN still has it, finished, with
-	// its final score.
-	games = mergeToday(ctx, games)
-	if games == nil {
-		games = []Game{}
+	if merged := mergeEvents(events, games); merged != nil {
+		result.Games = merged
 	}
-	return games, nil
+	return result, nil
 }
 
 // Schedule lists the games of the next few days, from ESPN.
@@ -228,6 +293,9 @@ func (n *NBA) Schedule(ctx context.Context) ([]ScheduledGame, error) {
 // Watch opens the game in a player window, or brings its window forward
 // when it is already open.
 func (n *NBA) Watch(game Game) {
+	if game.Path == "" || game.Final {
+		return
+	}
 	s := n.Settings()
 	openPlayer(s.Site, game, max(s.Server, 1), n.setServer)
 }
