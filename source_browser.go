@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,10 +25,30 @@ var sourceBrowsers = struct {
 
 type sourceBrowser struct {
 	win      *mygo.Window
+	page     sourcePage
 	gate     chan struct{}
 	closed   chan struct{}
-	verified bool // guarded by sourceBrowsers
+	verified bool           // guarded by sourceBrowsers
+	last     sourceSnapshot // guarded by gate
 }
+
+type sourceSnapshot struct {
+	games  []Game
+	origin string
+	at     time.Time
+}
+
+// sourcePage keeps navigation and DOM reads together. A normal navigation
+// follows the site's handoff without fetch's CORS and connection policies.
+type sourcePage interface {
+	Reload()
+	Stop()
+	OnDOMReady(func()) func()
+	OnDidFailLoad(func(*mygo.LoadError)) func()
+	EvalContext(context.Context, string) (any, error)
+}
+
+const sourceDocumentScript = `JSON.stringify({url: location.href, html: document.documentElement.outerHTML})`
 
 func sourceBrowserFor(site string) *sourceBrowser {
 	var browser *sourceBrowser
@@ -42,7 +63,10 @@ func sourceBrowserFor(site string) *sourceBrowser {
 			win: mygo.NewWindow(mygo.WindowOptions{
 				Title: "Verify streaming source", Width: 900, Height: 700,
 				Hidden: true, URL: "about:blank",
-				Page: mygo.PageOptions{UserAgent: userAgent, Untrusted: true},
+				Page: mygo.PageOptions{
+					UserAgent: userAgent, Untrusted: true,
+					BackgroundThrottling: mygo.ThrottlingOff,
+				},
 			}),
 			gate: make(chan struct{}, 1), closed: make(chan struct{}),
 		}
@@ -61,6 +85,7 @@ func sourceBrowserFor(site string) *sourceBrowser {
 			close(browser.closed)
 		})
 		page := browser.win.Page()
+		browser.page = page
 		page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 		siteURL, _ := url.Parse(site)
 		page.OnWillNavigate(func(e *mygo.NavigateEvent) {
@@ -103,6 +128,7 @@ func verifySource(ctx context.Context, site string) (string, error) {
 	sourceBrowsers.Lock()
 	b.verified = false
 	sourceBrowsers.Unlock()
+	b.last = sourceSnapshot{}
 	complete := false
 	defer func() {
 		if !complete {
@@ -126,14 +152,15 @@ func verifySource(ctx context.Context, site string) (string, error) {
 		case <-b.closed:
 			return "", errors.New("source verification was cancelled")
 		case <-tick.C:
-			value, err := b.win.Page().EvalContext(ctx, `JSON.stringify({url: location.href, html: document.documentElement.outerHTML})`)
+			value, err := b.page.EvalContext(ctx, sourceDocumentScript)
 			if err != nil {
 				continue // Navigating between the challenge and the source.
 			}
-			_, origin, err := browserGames(value)
+			games, origin, err := browserGames(value)
 			if err != nil {
 				continue
 			}
+			b.last = sourceSnapshot{games: slices.Clone(games), origin: origin, at: time.Now()}
 			sourceBrowsers.Lock()
 			b.verified = true
 			sourceBrowsers.bySite[origin] = b
@@ -145,8 +172,8 @@ func verifySource(ctx context.Context, site string) (string, error) {
 	}
 }
 
-// Read through the verified browser rather than copying its cookies to the
-// Go HTTP client: clearance can depend on the browser's transport as well.
+// Refresh by navigating the verified browser rather than issuing fetch in
+// the site's scripts. Its cookies and redirects stay with the web view.
 func fetchVerifiedGames(ctx context.Context, site string) ([]Game, string, bool, error) {
 	sourceBrowsers.Lock()
 	b := sourceBrowsers.bySite[site]
@@ -159,17 +186,66 @@ func fetchVerifiedGames(ctx context.Context, site string) ([]Game, string, bool,
 		return nil, site, true, err
 	}
 	defer func() { b.gate <- struct{}{} }()
-	value, err := b.win.Page().EvalContext(ctx, `fetch(new URL('/nba-streams/', location.href)).then(async r => JSON.stringify({url: r.url, status: r.status, challenge: r.headers.get('cf-mitigated') === 'challenge', html: await r.text()}))`)
-	if err != nil {
-		return nil, site, true, err
+	// Games and the mirror speed test run together. Share a recent page load
+	// so they do not interrupt or queue a second navigation unnecessarily.
+	if !b.last.at.IsZero() && time.Since(b.last.at) < 2*time.Second {
+		return slices.Clone(b.last.games), b.last.origin, true, nil
 	}
-	games, origin, err := browserGames(value)
+	games, origin, err := reloadSourcePage(ctx, b.page, b.closed)
+	if err == nil {
+		b.last = sourceSnapshot{games: slices.Clone(games), origin: origin, at: time.Now()}
+		sourceBrowsers.Lock()
+		sourceBrowsers.bySite[origin] = b
+		sourceBrowsers.Unlock()
+	}
 	if needsVerification(err) {
 		sourceBrowsers.Lock()
 		b.verified = false
 		sourceBrowsers.Unlock()
 	}
 	return games, origin, true, err
+}
+
+func reloadSourcePage(ctx context.Context, page sourcePage, closed <-chan struct{}) ([]Game, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	loaded := make(chan struct{}, 1)
+	failed := make(chan error, 1)
+	offReady := page.OnDOMReady(func() {
+		select {
+		case loaded <- struct{}{}:
+		default:
+		}
+	})
+	defer offReady()
+	offFailed := page.OnDidFailLoad(func(err *mygo.LoadError) {
+		// Reloading can cancel the preceding navigation.
+		if err.Code == -999 || err.Code == -3 {
+			return
+		}
+		select {
+		case failed <- err:
+		default:
+		}
+	})
+	defer offFailed()
+	page.Reload()
+	select {
+	case <-ctx.Done():
+		page.Stop()
+		return nil, "", ctx.Err()
+	case <-closed:
+		return nil, "", errors.New("the source browser was closed; reconnect to reload streams")
+	case err := <-failed:
+		return nil, "", err
+	case <-loaded:
+		value, err := page.EvalContext(ctx, sourceDocumentScript)
+		if err != nil {
+			return nil, "", err
+		}
+		return browserGames(value)
+	}
 }
 
 func browserGames(value any) ([]Game, string, error) {

@@ -196,6 +196,11 @@ button {
   display: none;
 }
 
+.source-status > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .source-status button {
   flex-shrink: 0;
   padding: 7px 12px;

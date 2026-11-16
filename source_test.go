@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 type sourceTransport func(*http.Request) (*http.Response, error)
@@ -247,5 +250,179 @@ func TestSourceBrowserWaitCanBeCancelled(t *testing.T) {
 	close(b.closed)
 	if err := b.acquire(t.Context()); err == nil {
 		t.Fatal("acquired a closed source browser")
+	}
+}
+
+type fakeSourcePage struct {
+	ready    func()
+	failed   func(*mygo.LoadError)
+	onReload func()
+	value    any
+	stopped  bool
+	evals    int
+	loads    int
+}
+
+func (p *fakeSourcePage) Reload() {
+	p.loads++
+	if p.onReload != nil {
+		p.onReload()
+	} else {
+		p.ready()
+	}
+}
+func (p *fakeSourcePage) Stop() { p.stopped = true }
+func (p *fakeSourcePage) OnDOMReady(f func()) func() {
+	p.ready = f
+	return func() { p.ready = nil }
+}
+func (p *fakeSourcePage) OnDidFailLoad(f func(*mygo.LoadError)) func() {
+	p.failed = f
+	return func() { p.failed = nil }
+}
+func (p *fakeSourcePage) EvalContext(context.Context, string) (any, error) {
+	p.evals++
+	return p.value, nil
+}
+
+func browserDocument(t *testing.T, body string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"url": defaultSite + "/nba-streams/", "html": body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestSourceReloadWaitsForNewDocument(t *testing.T) {
+	p := &fakeSourcePage{value: browserDocument(t, `<h1>Old page</h1>`)}
+	started := make(chan struct{})
+	evaluate := make(chan struct{})
+	p.onReload = func() {
+		close(started)
+		<-evaluate
+		p.ready()
+	}
+	done := make(chan error, 1)
+	go func() {
+		games, _, err := reloadSourcePage(t.Context(), p, make(chan struct{}))
+		if err == nil && len(games) != 2 {
+			err = errors.New("the reloaded game list was not read")
+		}
+		done <- err
+	}()
+	<-started
+	if p.evals != 0 {
+		t.Fatal("read the old DOM before navigation completed")
+	}
+	p.value = browserDocument(t, sourceFixture(t))
+	close(evaluate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if p.ready != nil || p.failed != nil {
+		t.Fatal("navigation listeners were not removed")
+	}
+}
+
+func TestSourceReloadReportsFailureAndCancellation(t *testing.T) {
+	for _, mode := range []string{"network", "cancelled", "closed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			closed := make(chan struct{})
+			p := &fakeSourcePage{}
+			p.onReload = func() {
+				// Cancellation of an earlier load must not mask this one.
+				p.failed(&mygo.LoadError{Code: -999})
+				switch mode {
+				case "network":
+					p.failed(&mygo.LoadError{Code: -1009, Description: "offline"})
+				case "cancelled":
+					cancel()
+				case "closed":
+					close(closed)
+				}
+			}
+			if _, _, err := reloadSourcePage(ctx, p, closed); err == nil {
+				t.Fatal("failed navigation returned a successful list")
+			}
+			if mode == "cancelled" && !p.stopped {
+				t.Fatal("cancelled navigation was left loading")
+			}
+			if p.evals != 0 || p.ready != nil || p.failed != nil {
+				t.Fatal("failed navigation read stale data or retained listeners")
+			}
+		})
+	}
+}
+
+func registerTestBrowser(t *testing.T, p sourcePage) *sourceBrowser {
+	t.Helper()
+	b := &sourceBrowser{page: p, gate: make(chan struct{}, 1), closed: make(chan struct{}), verified: true}
+	b.gate <- struct{}{}
+	sourceBrowsers.Lock()
+	old := sourceBrowsers.bySite
+	sourceBrowsers.bySite = map[string]*sourceBrowser{defaultSite: b}
+	sourceBrowsers.Unlock()
+	t.Cleanup(func() {
+		sourceBrowsers.Lock()
+		sourceBrowsers.bySite = old
+		sourceBrowsers.Unlock()
+	})
+	return b
+}
+
+func TestVerifiedSourceSharesFreshNavigationWithoutSharingMutableGames(t *testing.T) {
+	p := &fakeSourcePage{value: browserDocument(t, sourceFixture(t))}
+	b := registerTestBrowser(t, p)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			games, origin, ok, err := fetchVerifiedGames(t.Context(), defaultSite)
+			if err != nil || !ok || origin != defaultSite || len(games) != 2 {
+				t.Errorf("verified source = %d games, %q, %v, %v", len(games), origin, ok, err)
+				return
+			}
+			games[0].Home.Name = "changed by score merge"
+		})
+	}
+	wg.Wait()
+	if p.loads != 1 || p.evals != 1 {
+		t.Fatalf("simultaneous games/mirror requests caused %d loads and %d reads", p.loads, p.evals)
+	}
+	if b.last.games[0].Home.Name == "changed by score merge" {
+		t.Fatal("a caller mutated the cached source game list")
+	}
+}
+
+func TestVerifiedSourceDetectsExpiredClearanceAfterNavigation(t *testing.T) {
+	p := &fakeSourcePage{value: browserDocument(t, `<form id="challenge-form"></form>`)}
+	b := registerTestBrowser(t, p)
+	_, _, ok, err := fetchVerifiedGames(t.Context(), defaultSite)
+	if !ok || !needsVerification(err) || b.verified {
+		t.Fatalf("expired source = ok:%v, error:%v, verified:%v", ok, err, b.verified)
+	}
+	if _, _, ok, _ := fetchVerifiedGames(t.Context(), defaultSite); ok {
+		t.Fatal("an expired browser was still used as a verified source")
+	}
+}
+
+func TestVerifiedSourceFollowsNewOriginWithoutLosingBrowser(t *testing.T) {
+	const next = "https://new.streameast.test"
+	value, err := json.Marshal(map[string]any{"url": next + "/nba-streams/", "html": sourceFixture(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeSourcePage{value: string(value)}
+	registerTestBrowser(t, p)
+	for _, site := range []string{defaultSite, next} {
+		games, origin, ok, err := fetchVerifiedGames(t.Context(), site)
+		if err != nil || !ok || origin != next || len(games) != 2 {
+			t.Fatalf("source %q = %d games, %q, %v, %v", site, len(games), origin, ok, err)
+		}
+	}
+	if p.loads != 1 {
+		t.Fatalf("redirected source should retain its browser and recent page, loaded %d times", p.loads)
 	}
 }

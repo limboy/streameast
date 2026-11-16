@@ -302,15 +302,18 @@ let gamesLoading = false;
 let gamesRequest = 0;
 let sourceRevision = 0;
 let verificationSite = "";
+let sourceNeedsVerification = false;
 
 function showSourceStatus(site: string, error: string, verification: boolean) {
   sourceStatus.hidden = !error;
   sourceMessage.textContent = error
-    ? `${new URL(site).host}: ${verification ? "complete browser verification to load streams" : "streams are unavailable"}. Scores and schedules are from ESPN.`
+    ? `${verification ? `${new URL(site).host}: complete browser verification to load streams` : error}. Scores and schedules are from ESPN.`
     : "";
   sourceMessage.title = error;
-  verificationSite = verification ? site : "";
-  verifyBtn.hidden = !verification;
+  verificationSite = error ? site : "";
+  sourceNeedsVerification = verification;
+  verifyBtn.hidden = !error;
+  if (!verifyBtn.disabled) verifyBtn.textContent = verification ? "Verify source" : "Reconnect source";
 }
 
 function updateRefreshTooltip() {
@@ -378,7 +381,9 @@ async function refresh(force = false) {
     lastRefreshed = new Date();
   } catch (err) {
     if (request !== gamesRequest || revision !== sourceRevision) return;
-    $("#error").textContent = `Couldn't load games: ${err instanceof Error ? err.message : err}. Check or switch the source.`;
+    const message = err instanceof Error ? err.message : String(err);
+    showSourceStatus(activeSite, message, message.includes("requires browser verification"));
+    $("#error").textContent = `Couldn't load games: ${message}. Check or switch the source.`;
     $("#error").hidden = false;
   } finally {
     if (request === gamesRequest) gamesLoading = false;
@@ -543,7 +548,7 @@ verifyBtn.addEventListener("click", async () => {
     $("#error").hidden = false;
   } finally {
     verifyBtn.disabled = false;
-    verifyBtn.textContent = "Verify source";
+    verifyBtn.textContent = sourceNeedsVerification ? "Verify source" : "Reconnect source";
     sourceSelect.disabled = false;
     setBusy(false);
   }
