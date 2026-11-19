@@ -34,6 +34,7 @@ type Settings struct {
 type NBA struct {
 	mu       sync.Mutex
 	settings Settings
+	restored map[string]bool // sites tried in a hidden browser
 }
 
 func settingsPath() string {
@@ -120,6 +121,25 @@ func sourceURL(site string) (*url.URL, error) {
 		return nil, errors.New("that doesn't look like a domain")
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+// shouldRestore reports whether to try the selected source in a hidden
+// browser: once per site per launch, as it takes a few seconds when the
+// browser isn't verified either.
+func (n *NBA) shouldRestore(site string) bool {
+	if hasSourceBrowser(site) {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.restored == nil {
+		n.restored = map[string]bool{}
+	}
+	if n.restored[site] {
+		return false
+	}
+	n.restored[site] = true
+	return true
 }
 
 func (n *NBA) selectSource(origin, provider string) Settings {
@@ -251,6 +271,14 @@ func (n *NBA) Games(ctx context.Context) (GameList, error) {
 		sourceCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 		defer cancel()
 		games, origin, sourceErr = p.FetchGames(sourceCtx, site)
+		if needsVerification(sourceErr) && n.shouldRestore(site) {
+			// The web view may still be verified from an earlier launch.
+			restoreCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if g, o, err := restoreSource(restoreCtx, site); err == nil {
+				games, origin, sourceErr = g, o, nil
+			}
+		}
 	})
 	wg.Go(func() { events, scoreErr = espnToday(ctx) })
 	wg.Wait()

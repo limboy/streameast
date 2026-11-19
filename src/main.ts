@@ -360,6 +360,14 @@ async function refresh(force = false) {
     const result = await NBA.games();
     if (request !== gamesRequest || revision !== sourceRevision) return;
     activeSite = result.site;
+    if (!result.sourceError) {
+      // A source check that ran before the browser was restored is stale.
+      currentSources = currentSources.map((s) =>
+        s.site === result.site && s.needsVerification
+          ? { ...s, available: true, needsVerification: false, latency: undefined }
+          : s,
+      );
+    }
     renderSourceOptions(currentSources, activeSite);
     showSourceStatus(result.site, result.sourceError, result.needsVerification);
     const games = result.games.filter(

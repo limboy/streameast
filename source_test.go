@@ -23,12 +23,17 @@ func mockSourceClient(t *testing.T, transport sourceTransport) {
 	t.Helper()
 	oldClient := client
 	client = &http.Client{Transport: transport}
+	oldRestore := restoreSource
+	restoreSource = func(context.Context, string) ([]Game, string, error) {
+		return nil, "", &SourceError{Host: "browser", NeedsVerification: true}
+	}
 	scoreboardDays.Lock()
 	oldDays := scoreboardDays.day
 	scoreboardDays.day = map[string]espnDay{}
 	scoreboardDays.Unlock()
 	t.Cleanup(func() {
 		client = oldClient
+		restoreSource = oldRestore
 		scoreboardDays.Lock()
 		scoreboardDays.day = oldDays
 		scoreboardDays.Unlock()
@@ -108,10 +113,21 @@ func TestGamesKeepsScoresWhenSourceNeedsVerification(t *testing.T) {
 		resp.Header.Set("Cf-Mitigated", "challenge")
 		return resp, nil
 	})
+	restores := 0
+	restoreSource = func(_ context.Context, site string) ([]Game, string, error) {
+		restores++
+		return nil, site, &SourceError{Host: "browser", NeedsVerification: true}
+	}
 	n := &NBA{settings: Settings{Site: defaultSite}}
 	result, err := n.Games(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := n.Games(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if restores != 1 {
+		t.Fatalf("tried restoring the hidden browser %d times, want once per launch", restores)
 	}
 	if len(result.Games) != 3 || !result.NeedsVerification || result.SourceError == "" || result.Site != defaultSite {
 		t.Fatalf("Games = %+v", result)
@@ -258,9 +274,15 @@ type fakeSourcePage struct {
 	failed   func(*mygo.LoadError)
 	onReload func()
 	value    any
+	lock     *sync.Mutex // guards value, when set
 	stopped  bool
 	evals    int
 	loads    int
+}
+
+func (p *fakeSourcePage) LoadURL(string) error {
+	p.Reload()
+	return nil
 }
 
 func (p *fakeSourcePage) Reload() {
@@ -282,6 +304,10 @@ func (p *fakeSourcePage) OnDidFailLoad(f func(*mygo.LoadError)) func() {
 }
 func (p *fakeSourcePage) EvalContext(context.Context, string) (any, error) {
 	p.evals++
+	if p.lock != nil {
+		p.lock.Lock()
+		defer p.lock.Unlock()
+	}
 	return p.value, nil
 }
 
@@ -359,7 +385,7 @@ func TestSourceReloadReportsFailureAndCancellation(t *testing.T) {
 
 func registerTestBrowser(t *testing.T, p sourcePage) *sourceBrowser {
 	t.Helper()
-	b := &sourceBrowser{page: p, gate: make(chan struct{}, 1), closed: make(chan struct{}), verified: true}
+	b := &sourceBrowser{page: p, gate: make(chan struct{}, 1), closed: make(chan struct{})}
 	b.gate <- struct{}{}
 	sourceBrowsers.Lock()
 	old := sourceBrowsers.bySite
@@ -396,15 +422,40 @@ func TestVerifiedSourceSharesFreshNavigationWithoutSharingMutableGames(t *testin
 	}
 }
 
-func TestVerifiedSourceDetectsExpiredClearanceAfterNavigation(t *testing.T) {
+func TestVerifiedSourceReportsChallengeThatDoesNotClear(t *testing.T) {
 	p := &fakeSourcePage{value: browserDocument(t, `<form id="challenge-form"></form>`)}
-	b := registerTestBrowser(t, p)
-	_, _, ok, err := fetchVerifiedGames(t.Context(), defaultSite)
-	if !ok || !needsVerification(err) || b.verified {
-		t.Fatalf("expired source = ok:%v, error:%v, verified:%v", ok, err, b.verified)
+	registerTestBrowser(t, p)
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+		_, _, ok, err := fetchVerifiedGames(ctx, defaultSite)
+		cancel()
+		if !ok || !needsVerification(err) {
+			t.Fatalf("expired source = ok:%v, error:%v", ok, err)
+		}
 	}
-	if _, _, ok, _ := fetchVerifiedGames(t.Context(), defaultSite); ok {
-		t.Fatal("an expired browser was still used as a verified source")
+	if p.stopped {
+		t.Fatal("stopped the page while its challenge could still clear")
+	}
+}
+
+func TestVerifiedSourceWaitsForChallengeToClear(t *testing.T) {
+	p := &fakeSourcePage{value: browserDocument(t, `<form id="challenge-form"></form>`)}
+	registerTestBrowser(t, p)
+	cleared := browserDocument(t, sourceFixture(t))
+	var mu sync.Mutex
+	p.onReload = func() {
+		p.ready()
+		go func() {
+			time.Sleep(600 * time.Millisecond)
+			mu.Lock()
+			p.value = cleared
+			mu.Unlock()
+		}()
+	}
+	p.lock = &mu
+	games, _, ok, err := fetchVerifiedGames(t.Context(), defaultSite)
+	if !ok || err != nil || len(games) != 2 {
+		t.Fatalf("source after a self-clearing challenge = %d games, %v, %v", len(games), ok, err)
 	}
 }
 

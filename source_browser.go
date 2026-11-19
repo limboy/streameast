@@ -16,20 +16,21 @@ import (
 	"golang.org/x/net/html"
 )
 
-// Only an explicit VerifySource action opens a browser. Background mirror
-// checks never open windows or try to complete an interactive challenge.
+// Only an explicit VerifySource action shows a browser, and only while the
+// site asks for interaction. Background checks never show windows; the
+// selected source may restore a hidden one, as its web view keeps the
+// clearance cookies between launches.
 var sourceBrowsers = struct {
 	sync.Mutex
 	bySite map[string]*sourceBrowser
 }{bySite: map[string]*sourceBrowser{}}
 
 type sourceBrowser struct {
-	win      *mygo.Window
-	page     sourcePage
-	gate     chan struct{}
-	closed   chan struct{}
-	verified bool           // guarded by sourceBrowsers
-	last     sourceSnapshot // guarded by gate
+	win    *mygo.Window
+	page   sourcePage
+	gate   chan struct{}
+	closed chan struct{}
+	last   sourceSnapshot // guarded by gate
 }
 
 type sourceSnapshot struct {
@@ -41,6 +42,7 @@ type sourceSnapshot struct {
 // sourcePage keeps navigation and DOM reads together. A normal navigation
 // follows the site's handoff without fetch's CORS and connection policies.
 type sourcePage interface {
+	LoadURL(string) error
 	Reload()
 	Stop()
 	OnDOMReady(func()) func()
@@ -125,9 +127,6 @@ func verifySource(ctx context.Context, site string) (string, error) {
 		return "", err
 	}
 	defer func() { b.gate <- struct{}{} }()
-	sourceBrowsers.Lock()
-	b.verified = false
-	sourceBrowsers.Unlock()
 	b.last = sourceSnapshot{}
 	complete := false
 	defer func() {
@@ -135,39 +134,121 @@ func verifySource(ctx context.Context, site string) (string, error) {
 			b.win.Destroy()
 		}
 	}()
-	b.win.Show()
-	b.win.Focus()
-	if err := b.win.Page().LoadURL(site + "/nba-streams/"); err != nil {
+	if err := b.page.LoadURL(site + "/nba-streams/"); err != nil {
 		return "", err
 	}
-	tick := time.NewTicker(750 * time.Millisecond)
+	// The web view usually still has its clearance, or the challenge clears
+	// itself. Show the window only when the site waits for the user.
+	start, shown := time.Now(), false
+	games, origin, err := waitForSource(ctx, b.page, b.closed, true, func(challenged bool) {
+		if !shown && (challenged && time.Since(start) > 1500*time.Millisecond || time.Since(start) > 5*time.Second) {
+			shown = true
+			b.win.Show()
+			b.win.Focus()
+		}
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", errors.New("source verification timed out; retry and complete the verification in the window")
+		}
+		return "", err
+	}
+	b.remember(games, origin)
+	b.win.Hide()
+	complete = true
+	return origin, nil
+}
+
+// restoreSourceBrowser loads the source in a hidden browser, without
+// interaction, for a source the app's HTTP client can't pass. It succeeds
+// when the web view kept its clearance from an earlier verification.
+func restoreSourceBrowser(ctx context.Context, site string) ([]Game, string, error) {
+	b := sourceBrowserFor(site)
+	if b == nil {
+		return nil, "", errors.New("couldn't open the source browser")
+	}
+	if err := b.acquire(ctx); err != nil {
+		return nil, "", err
+	}
+	defer func() { b.gate <- struct{}{} }()
+	err := b.page.LoadURL(site + "/nba-streams/")
+	var games []Game
+	origin := ""
+	if err == nil {
+		games, origin, err = waitForSource(ctx, b.page, b.closed, true, nil)
+	}
+	if err != nil {
+		// Later refreshes use the faster HTTP path until the user verifies.
+		b.win.Destroy()
+		return nil, origin, err
+	}
+	b.remember(games, origin)
+	return games, origin, nil
+}
+
+// restoreSource is replaced in tests, which have no web views.
+var restoreSource = restoreSourceBrowser
+
+func hasSourceBrowser(site string) bool {
+	sourceBrowsers.Lock()
+	defer sourceBrowsers.Unlock()
+	return sourceBrowsers.bySite[site] != nil
+}
+
+// remember caches a page read and registers the origin it ended at. The
+// caller holds the gate.
+func (b *sourceBrowser) remember(games []Game, origin string) {
+	b.last = sourceSnapshot{games: slices.Clone(games), origin: origin, at: time.Now()}
+	sourceBrowsers.Lock()
+	sourceBrowsers.bySite[origin] = b
+	sourceBrowsers.Unlock()
+}
+
+// waitForSource polls the page until it shows the game list. Cloudflare's
+// challenge often clears itself after a few seconds, so a challenge keeps
+// waiting until ctx ends; onWait, if set, learns whether one is showing.
+// Without persist, other failures return at once.
+func waitForSource(ctx context.Context, page sourcePage, closed <-chan struct{}, persist bool, onWait func(challenged bool)) ([]Game, string, error) {
+	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
+	var (
+		lastErr    error
+		lastOrigin string
+		challenged bool
+	)
 	for {
+		value, err := page.EvalContext(ctx, sourceDocumentScript)
+		if err == nil {
+			var games []Game
+			var origin string
+			games, origin, err = browserGames(value)
+			if err == nil {
+				return games, origin, nil
+			}
+			lastOrigin = origin
+			if needsVerification(err) {
+				challenged = true
+			}
+		}
+		if ctx.Err() == nil {
+			lastErr = err
+		}
+		// Between the challenge and the source, reads can fail mid-navigation.
+		if !persist && !challenged {
+			return nil, lastOrigin, err
+		}
+		if onWait != nil {
+			onWait(needsVerification(err))
+		}
 		select {
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return "", errors.New("source verification timed out; retry and complete the verification in the window")
+			if needsVerification(lastErr) {
+				return nil, lastOrigin, lastErr
 			}
-			return "", ctx.Err()
-		case <-b.closed:
-			return "", errors.New("source verification was cancelled")
+			return nil, lastOrigin, ctx.Err()
+		case <-closed:
+			return nil, lastOrigin, errors.New("source verification was cancelled")
 		case <-tick.C:
-			value, err := b.page.EvalContext(ctx, sourceDocumentScript)
-			if err != nil {
-				continue // Navigating between the challenge and the source.
-			}
-			games, origin, err := browserGames(value)
-			if err != nil {
-				continue
-			}
-			b.last = sourceSnapshot{games: slices.Clone(games), origin: origin, at: time.Now()}
-			sourceBrowsers.Lock()
-			b.verified = true
-			sourceBrowsers.bySite[origin] = b
-			sourceBrowsers.Unlock()
-			b.win.Hide()
-			complete = true
-			return origin, nil
 		}
 	}
 }
@@ -177,9 +258,10 @@ func verifySource(ctx context.Context, site string) (string, error) {
 func fetchVerifiedGames(ctx context.Context, site string) ([]Game, string, bool, error) {
 	sourceBrowsers.Lock()
 	b := sourceBrowsers.bySite[site]
-	ready := b != nil && b.verified
 	sourceBrowsers.Unlock()
-	if !ready {
+	// A browser that met a challenge stays in use: the challenge often clears
+	// itself, and the HTTP client never passes it.
+	if b == nil {
 		return nil, "", false, nil
 	}
 	if err := b.acquire(ctx); err != nil {
@@ -193,15 +275,7 @@ func fetchVerifiedGames(ctx context.Context, site string) ([]Game, string, bool,
 	}
 	games, origin, err := reloadSourcePage(ctx, b.page, b.closed)
 	if err == nil {
-		b.last = sourceSnapshot{games: slices.Clone(games), origin: origin, at: time.Now()}
-		sourceBrowsers.Lock()
-		sourceBrowsers.bySite[origin] = b
-		sourceBrowsers.Unlock()
-	}
-	if needsVerification(err) {
-		sourceBrowsers.Lock()
-		b.verified = false
-		sourceBrowsers.Unlock()
+		b.remember(games, origin)
 	}
 	return games, origin, true, err
 }
@@ -240,11 +314,7 @@ func reloadSourcePage(ctx context.Context, page sourcePage, closed <-chan struct
 	case err := <-failed:
 		return nil, "", err
 	case <-loaded:
-		value, err := page.EvalContext(ctx, sourceDocumentScript)
-		if err != nil {
-			return nil, "", err
-		}
-		return browserGames(value)
+		return waitForSource(ctx, page, closed, false, nil)
 	}
 }
 
