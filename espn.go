@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,16 @@ var eastern = func() *time.Location {
 const (
 	scoreboardURL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s"
 	summaryURL    = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s"
+
+	espnRegularSeason = 2
+	espnPlayoffs      = 3
+	espnPlayIn        = 5
 )
+
+type espnSeason struct {
+	Year int `json:"year"`
+	Type int `json:"type"`
+}
 
 // espnStatus is where a game stands.
 type espnStatus struct {
@@ -42,6 +52,7 @@ func (s espnStatus) isFinal() bool {
 
 // espnTeam is a team as ESPN gives it.
 type espnTeam struct {
+	ID               string `json:"id"`
 	Abbreviation     string `json:"abbreviation"`
 	DisplayName      string `json:"displayName"`
 	ShortDisplayName string `json:"shortDisplayName"`
@@ -56,29 +67,70 @@ type espnLine struct {
 
 // espnRecord is a team's win-loss record.
 type espnRecord struct {
-	Type    string `json:"type"` // "total" in a summary, "overall" on a scoreboard
+	Type    string `json:"type"` // "total" or "overall" for the overall record
 	Summary string `json:"summary"`
 }
 
 // espnCompetitor is one side of a game.
 type espnCompetitor struct {
-	HomeAway   string       `json:"homeAway"`
-	Winner     bool         `json:"winner"`
-	Score      string       `json:"score"`
-	Team       espnTeam     `json:"team"`
-	Linescores []espnLine   `json:"linescores"`
-	Record     []espnRecord `json:"record"`  // a summary's name for the records
-	Records    []espnRecord `json:"records"` // a scoreboard's name for them
+	HomeAway   string          `json:"homeAway"`
+	Winner     bool            `json:"winner"`
+	Score      string          `json:"score"`
+	Team       espnTeam        `json:"team"`
+	Linescores []espnLine      `json:"linescores"`
+	Record     json.RawMessage `json:"record"`  // a summary's records, or a scoreboard's series record string
+	Records    []espnRecord    `json:"records"` // a scoreboard's season records
 }
 
 // record returns the team's overall record, e.g. "6-1".
 func (c espnCompetitor) record() string {
-	for _, r := range append(c.Record, c.Records...) {
+	records := c.Records
+	if len(records) == 0 && len(c.Record) > 0 && c.Record[0] == '[' {
+		if err := json.Unmarshal(c.Record, &records); err != nil {
+			return ""
+		}
+	}
+	for _, r := range records {
 		if r.Type == "total" || r.Type == "overall" {
 			return r.Summary
 		}
 	}
 	return ""
+}
+
+func (c espnCompetitor) asTeam(standing string) Team {
+	t := Team{
+		Name: c.Team.DisplayName, Short: c.Team.ShortDisplayName, Logo: c.Team.Logo,
+		Color: espnColor(c.Team.Color), Standing: standing,
+	}
+	if t.Short == "" {
+		t.Short = teamShort(t.Name)
+	}
+	t.setLogos(c.Team.Abbreviation)
+	return t
+}
+
+// espnSeries gives the score in a best-of-seven series as of this game.
+type espnSeries struct {
+	Type        string `json:"type"`
+	Competitors []struct {
+		ID   string `json:"id"`
+		Wins *int   `json:"wins"`
+	} `json:"competitors"`
+}
+
+func (s espnSeries) record(teamID string) string {
+	if s.Type != "playoff" || len(s.Competitors) != 2 || teamID == "" {
+		return ""
+	}
+	team, opponent := s.Competitors[0], s.Competitors[1]
+	if team.ID != teamID {
+		team, opponent = opponent, team
+	}
+	if team.ID != teamID || opponent.ID == "" || opponent.ID == teamID || team.Wins == nil || opponent.Wins == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d–%d series", *team.Wins, *opponent.Wins)
 }
 
 // espnBroadcast lists the networks showing a game.
@@ -92,14 +144,52 @@ type espnCompetition struct {
 	Status      espnStatus       `json:"status"`
 	Competitors []espnCompetitor `json:"competitors"`
 	Broadcasts  []espnBroadcast  `json:"broadcasts"`
+	Series      espnSeries       `json:"series"`
+	Notes       []struct {
+		Type     string `json:"type"`
+		Headline string `json:"headline"`
+	} `json:"notes"`
+}
+
+func (c espnCompetition) round(seasonType int) string {
+	for _, note := range c.Notes {
+		if note.Type == "event" && note.Headline != "" {
+			return postseasonRound(seasonType, note.Headline)
+		}
+	}
+	return postseasonRound(seasonType, "")
+}
+
+func postseasonRound(seasonType int, note string) string {
+	switch seasonType {
+	case espnPlayoffs:
+		return cmp.Or(note, "NBA Playoffs")
+	case espnPlayIn:
+		return cmp.Or(note, "NBA Play-In")
+	default:
+		return ""
+	}
+}
+
+func (c espnCompetition) standing(x espnCompetitor, seasonType int, standings map[string]espnStanding) string {
+	switch seasonType {
+	case espnRegularSeason:
+		return standings[x.Team.ID].label(x.record())
+	case espnPlayoffs:
+		return c.Series.record(x.Team.ID)
+	default:
+		return ""
+	}
 }
 
 // espnEvent is a game on ESPN's scoreboard.
 type espnEvent struct {
 	ID           string            `json:"id"`
 	Date         string            `json:"date"` // "2026-10-31T19:00Z"
+	Season       espnSeason        `json:"season"`
 	Competitions []espnCompetition `json:"competitions"`
 	Start        time.Time         `json:"-"` // Date, parsed
+	standings    map[string]espnStanding
 }
 
 // comp returns the event's game.
@@ -184,8 +274,9 @@ func fetchScoreboard(ctx context.Context, date string) ([]espnEvent, error) {
 		return nil, err
 	}
 	for i := range board.Events {
-		if t, err := espnTime(board.Events[i].Date); err == nil {
-			board.Events[i].Start = t
+		e := &board.Events[i]
+		if t, err := espnTime(e.Date); err == nil {
+			e.Start = t
 		}
 	}
 	return board.Events, nil
@@ -231,6 +322,9 @@ func espnToday(ctx context.Context) ([]espnEvent, error) {
 	wg.Wait()
 	if loaded == 0 {
 		return nil, errors.Join(errs...)
+	}
+	for i := range events {
+		events[i].standings = events[i].Season.standings(ctx)
 	}
 	return events, nil
 }
@@ -329,6 +423,7 @@ func applyEvent(game *Game, e espnEvent) {
 	s := e.status()
 	game.Live = s.Type.State == "in"
 	game.Final = s.isFinal()
+	game.Round = c.round(e.Season.Type)
 	if game.Final {
 		// ESPN knows "Final" from "Final/OT".
 		game.Status = s.Type.Detail
@@ -339,18 +434,20 @@ func applyEvent(game *Game, e espnEvent) {
 		// Keep the period in sync with the state and scores from ESPN.
 		game.Status = s.Type.Detail
 	}
-	if game.Final || game.Live {
-		for _, x := range c.Competitors {
-			t := &game.Away
-			if x.HomeAway == "home" {
-				t = &game.Home
-			}
-			if x.Score != "" {
-				t.Score = x.Score
-			}
-			if t.Color == "" {
-				t.Color = espnColor(x.Team.Color)
-			}
+	for _, x := range c.Competitors {
+		t := &game.Away
+		if x.HomeAway == "home" {
+			t = &game.Home
+		}
+		t.Standing = c.standing(x, e.Season.Type, e.standings)
+		if !game.Final && !game.Live {
+			continue
+		}
+		if x.Score != "" {
+			t.Score = x.Score
+		}
+		if t.Color == "" {
+			t.Color = espnColor(x.Team.Color)
 		}
 	}
 }
@@ -365,25 +462,16 @@ func gameFromEvent(e espnEvent) (Game, bool) {
 	s := e.status()
 	g := Game{
 		ID: e.ID, ESPNID: e.ID, Start: e.Start.Unix(),
-		Live: s.Type.State == "in", Final: s.isFinal(), Status: s.Type.Detail,
+		Live: s.Type.State == "in", Final: s.isFinal(), Status: s.Type.Detail, Round: c.round(e.Season.Type),
 	}
 	if g.Final && g.Status == "" {
 		g.Status = "Final"
 	}
 	for _, x := range c.Competitors {
-		t := Team{
-			Name:  x.Team.DisplayName,
-			Short: x.Team.ShortDisplayName,
-			Logo:  x.Team.Logo,
-			Color: espnColor(x.Team.Color),
-		}
+		t := x.asTeam(c.standing(x, e.Season.Type, e.standings))
 		if g.Live || g.Final {
 			t.Score = x.Score
 		}
-		if t.Short == "" {
-			t.Short = teamShort(t.Name)
-		}
-		t.setLogos(x.Team.Abbreviation)
 		if x.HomeAway == "home" {
 			g.Home = t
 		} else {

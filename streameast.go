@@ -52,8 +52,9 @@ type Team struct {
 	Short    string `json:"short"` // "76ers"
 	Logo     string `json:"logo"`  // an absolute URL, or ""
 	LogoDark string `json:"logoDark"`
-	Score    string `json:"score"` // "" before the game
-	Color    string `json:"color"` // the team's primary color, "#008ca8", or ""
+	Score    string `json:"score"`              // "" before the game
+	Color    string `json:"color"`              // the team's primary color, "#008ca8", or ""
+	Standing string `json:"standing,omitempty"` // "#3 East · 12–8" or "2–1 series"
 }
 
 // Game is an NBA game listed by the site.
@@ -63,10 +64,11 @@ type Game struct {
 	Path   string `json:"path"`   // the game's page, "/nba/…/"
 	Home   Team   `json:"home"`
 	Away   Team   `json:"away"`
-	Start  int64  `json:"start"`  // Unix seconds
-	Live   bool   `json:"live"`   // being played now
-	Final  bool   `json:"final"`  // the game ended
-	Status string `json:"status"` // the period of a live game, "4th", "Halftime", or "Final"
+	Start  int64  `json:"start"`           // Unix seconds
+	Live   bool   `json:"live"`            // being played now
+	Final  bool   `json:"final"`           // the game ended
+	Status string `json:"status"`          // the period of a live game, "4th", "Halftime", or "Final"
+	Round  string `json:"round,omitempty"` // e.g. "East Semifinals - Game 2"
 }
 
 // Title is how windows name the game.

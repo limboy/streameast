@@ -14,29 +14,47 @@ type ScheduledGame struct {
 	Away       Team     `json:"away"`
 	Start      int64    `json:"start"`      // Unix seconds
 	Broadcasts []string `json:"broadcasts"` // "ESPN", "TNT"
+	Round      string   `json:"round,omitempty"`
 }
 
 var scheduleCache struct {
 	sync.Mutex
-	games []ScheduledGame
-	at    time.Time
+	events []espnEvent
+	at     time.Time
 }
 
 // FetchSchedule lists the games ESPN schedules from yesterday to days days
 // ahead, US Eastern, which covers the user's own next days in any time
 // zone. The page groups them by the user's dates.
 func FetchSchedule(ctx context.Context, days int) ([]ScheduledGame, error) {
+	events, err := scheduleEvents(ctx, days)
+	var games []ScheduledGame
+	for _, e := range events {
+		e.standings = e.Season.standings(ctx)
+		if g, ok := scheduledGame(e); ok {
+			games = append(games, g)
+		}
+	}
+	if len(games) == 0 && err != nil {
+		return nil, err
+	}
+	slices.SortFunc(games, func(a, b ScheduledGame) int { return int(a.Start - b.Start) })
+	return games, nil
+}
+
+// Keep the date queries cached while updating conference standings on each load.
+func scheduleEvents(ctx context.Context, days int) ([]espnEvent, error) {
 	scheduleCache.Lock()
 	defer scheduleCache.Unlock()
 	if time.Since(scheduleCache.at) < 10*time.Minute {
-		return scheduleCache.games, nil
+		return scheduleCache.events, nil
 	}
 	today := time.Now().In(eastern)
 	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		games []ScheduledGame
-		errs  []error
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		events []espnEvent
+		errs   []error
 	)
 	for d := -1; d <= days; d++ {
 		date := today.AddDate(0, 0, d).Format("20060102")
@@ -44,23 +62,18 @@ func FetchSchedule(ctx context.Context, days int) ([]ScheduledGame, error) {
 			day, err := espnScoreboard(ctx, date)
 			mu.Lock()
 			defer mu.Unlock()
-			for _, e := range day {
-				if g, ok := scheduledGame(e); ok {
-					games = append(games, g)
-				}
-			}
+			events = append(events, day...)
 			if err != nil {
 				errs = append(errs, err)
 			}
 		})
 	}
 	wg.Wait()
-	if len(games) == 0 && len(errs) > 0 {
-		return nil, errs[0]
+	if len(errs) > 0 {
+		return events, errs[0]
 	}
-	slices.SortFunc(games, func(a, b ScheduledGame) int { return int(a.Start - b.Start) })
-	scheduleCache.games, scheduleCache.at = games, time.Now()
-	return games, nil
+	scheduleCache.events, scheduleCache.at = events, time.Now()
+	return events, nil
 }
 
 // scheduledGame turns an ESPN event into a row of the schedule.
@@ -69,15 +82,9 @@ func scheduledGame(e espnEvent) (ScheduledGame, bool) {
 	if !ok || e.Start.IsZero() {
 		return ScheduledGame{}, false
 	}
-	g := ScheduledGame{ID: e.ID, Start: e.Start.Unix(), Broadcasts: []string{}}
+	g := ScheduledGame{ID: e.ID, Start: e.Start.Unix(), Broadcasts: []string{}, Round: c.round(e.Season.Type)}
 	for _, x := range c.Competitors {
-		t := Team{
-			Name:  x.Team.DisplayName,
-			Short: x.Team.ShortDisplayName,
-			Logo:  x.Team.Logo,
-			Color: espnColor(x.Team.Color),
-		}
-		t.setLogos(x.Team.Abbreviation)
+		t := x.asTeam(c.standing(x, e.Season.Type, e.standings))
 		if x.HomeAway == "home" {
 			g.Home = t
 		} else {

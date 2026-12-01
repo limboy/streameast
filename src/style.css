@@ -290,6 +290,11 @@ button {
   min-height: 18px;
 }
 
+.game-round {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .pill {
   background: var(--live);
   color: white;
@@ -316,8 +321,8 @@ button {
 }
 
 .logo {
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   object-fit: contain;
 }
 
@@ -329,10 +334,33 @@ picture {
   visibility: hidden;
 }
 
-.team .name {
+.team .logo,
+.team .score {
+  flex: none;
+}
+
+.team-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.team .team-name {
   flex: 1;
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.2;
+}
+
+.team-standing {
+  font-size: 0.8em;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.team .team-standing {
+  display: block;
+  margin-top: 2px;
 }
 
 #schedule {
@@ -401,9 +429,6 @@ h2 {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .match .at {
@@ -417,6 +442,25 @@ h2 {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.match .game-round {
+  grid-column: 2 / -1;
+}
+
+@media (max-width: 720px) {
+  .match {
+    grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
+  }
+
+  .match .tv {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+
+  .match .game-round {
+    grid-column: 1 / -1;
+  }
 }
 
 .logo.small {
@@ -504,10 +548,9 @@ body.detail-open {
 
 .detail-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
-  gap: 16px;
-  padding-right: 24px;
+  gap: 12px 24px;
 }
 
 .dside {
@@ -525,28 +568,26 @@ body.detail-open {
 
 .dside.home {
   flex-direction: row-reverse;
+  justify-content: flex-end;
   text-align: left;
 }
 
-.dinfo {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.detail-round {
+  margin: 0 24px 12px;
+  text-align: center;
 }
 
-.dname {
+.dside .team-name {
   font-size: 15px;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.drecord {
-  font-size: 12px;
+.dside .team-standing {
+  white-space: normal;
 }
 
 .dscore {
+  flex: none;
   font-size: 34px;
   font-weight: 800;
   line-height: 1;
@@ -560,8 +601,9 @@ body.detail-open {
 }
 
 .dmeta {
+  grid-column: 1 / -1;
+  padding: 0 24px;
   text-align: center;
-  white-space: nowrap;
 }
 
 .dstatus {
@@ -574,8 +616,8 @@ body.detail-open {
 
 .dwhen,
 .dvenue {
-  display: block;
-  margin-top: 3px;
+  display: inline-block;
+  margin: 3px 5px 0;
   font-size: 12px;
   color: var(--muted);
 }
@@ -796,7 +838,7 @@ body.detail-open {
     border-radius: 14px;
   }
 
-  /* Too narrow for a scoreboard across: the status and the teams stack. */
+  /* Stack the teams when there is too little room to keep them side by side. */
   .detail-head {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -804,9 +846,8 @@ body.detail-open {
   }
 
   .dmeta {
-    order: -1;
+    padding-left: 0;
     text-align: left;
-    white-space: normal;
   }
 
   .dwhen,
@@ -822,8 +863,14 @@ body.detail-open {
     text-align: left;
   }
 
-  .dside .dinfo {
+  .detail-round {
+    margin-left: 0;
+    text-align: left;
+  }
+
+  .dside .team-name {
     flex: 1;
+    font-size: 14px;
   }
 
   .dscore {
@@ -834,10 +881,6 @@ body.detail-open {
   .logo.big {
     width: 34px;
     height: 34px;
-  }
-
-  .dname {
-    font-size: 14px;
   }
 
   .leader-cols {

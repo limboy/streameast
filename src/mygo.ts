@@ -49,6 +49,8 @@ export interface Game {
   final: boolean;
   /** the period of a live game, "4th", "Halftime", or "Final" */
   status: string;
+  /** e.g. "East Semifinals - Game 2" */
+  round?: string;
 }
 
 /**
@@ -61,6 +63,7 @@ export interface GameDetail {
   start: number;
   /** "Final", "Final/OT" */
   status: string;
+  round?: string;
   home: Team;
   away: Team;
   /** the score of each period */
@@ -108,6 +111,7 @@ export interface ScheduledGame {
   start: number;
   /** "ESPN", "TNT" */
   broadcasts: string[];
+  round?: string;
 }
 
 /**
@@ -136,6 +140,8 @@ export interface Team {
   score: string;
   /** the team's primary color, "#008ca8", or "" */
   color: string;
+  /** "#3 East · 12–8" or "2–1 series" */
+  standing?: string;
 }
 
 // ---- Services ----

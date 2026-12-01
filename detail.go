@@ -16,6 +16,7 @@ type GameDetail struct {
 	ID          string       `json:"id"`
 	Start       int64        `json:"start"`  // Unix seconds
 	Status      string       `json:"status"` // "Final", "Final/OT"
+	Round       string       `json:"round,omitempty"`
 	Home        Team         `json:"home"`
 	Away        Team         `json:"away"`
 	HomeLine    []string     `json:"homeLine"` // the score of each period
@@ -107,7 +108,13 @@ func fetchSummary(ctx context.Context, id string) (GameDetail, error) {
 	}
 	var s struct {
 		Header struct {
-			Competitions []espnCompetition `json:"competitions"`
+			Season       espnSeason `json:"season"`
+			GameNote     string     `json:"gameNote"`
+			Competitions []struct {
+				espnCompetition
+				// The summary has a list of series, while the scoreboard has one object.
+				Series []espnSeries `json:"series"`
+			} `json:"competitions"`
 		} `json:"header"`
 		Boxscore struct {
 			Teams []struct {
@@ -147,8 +154,20 @@ func fetchSummary(ctx context.Context, id string) (GameDetail, error) {
 	if len(s.Header.Competitions) == 0 {
 		return GameDetail{}, errors.New("ESPN has no details for this game")
 	}
-	c := s.Header.Competitions[0]
-	d := GameDetail{ID: id, Status: c.Status.Type.Detail, Venue: s.GameInfo.Venue.FullName}
+	competition := s.Header.Competitions[0]
+	c := competition.espnCompetition
+	for _, series := range competition.Series {
+		if series.Type == "playoff" {
+			c.Series = series
+			break
+		}
+	}
+	season := s.Header.Season
+	standings := season.standings(ctx)
+	d := GameDetail{
+		ID: id, Status: c.Status.Type.Detail, Venue: s.GameInfo.Venue.FullName,
+		Round: postseasonRound(season.Type, s.Header.GameNote),
+	}
 	if d.Status == "" && c.Status.isFinal() {
 		d.Status = "Final"
 	}
@@ -158,17 +177,8 @@ func fetchSummary(ctx context.Context, id string) (GameDetail, error) {
 
 	var home, away string
 	for _, x := range c.Competitors {
-		t := Team{
-			Name:  x.Team.DisplayName,
-			Short: x.Team.ShortDisplayName,
-			Logo:  x.Team.Logo,
-			Score: x.Score,
-			Color: espnColor(x.Team.Color),
-		}
-		if t.Short == "" {
-			t.Short = teamShort(t.Name)
-		}
-		t.setLogos(x.Team.Abbreviation)
+		t := x.asTeam(c.standing(x, season.Type, standings))
+		t.Score = x.Score
 		line := make([]string, 0, len(x.Linescores))
 		for _, l := range x.Linescores {
 			line = append(line, l.DisplayValue)

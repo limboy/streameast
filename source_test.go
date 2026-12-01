@@ -31,12 +31,19 @@ func mockSourceClient(t *testing.T, transport sourceTransport) {
 	oldDays := scoreboardDays.day
 	scoreboardDays.day = map[string]espnDay{}
 	scoreboardDays.Unlock()
+	standingsCache.Lock()
+	oldStandings := standingsCache.seasons
+	standingsCache.seasons = map[int]standingsSnapshot{}
+	standingsCache.Unlock()
 	t.Cleanup(func() {
 		client = oldClient
 		restoreSource = oldRestore
 		scoreboardDays.Lock()
 		scoreboardDays.day = oldDays
 		scoreboardDays.Unlock()
+		standingsCache.Lock()
+		standingsCache.seasons = oldStandings
+		standingsCache.Unlock()
 	})
 }
 

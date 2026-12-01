@@ -30,9 +30,15 @@ function logo(t: Team, className: string) {
   return picture;
 }
 
+function teamName(t: Team) {
+  const name = el("span", "team-name", t.short || t.name);
+  if (t.standing) name.append(" ", el("span", "team-standing muted", `(${t.standing})`));
+  return name;
+}
+
 function team(t: Team, side: string) {
   const row = el("div", `team ${side}`);
-  row.append(logo(t, "logo"), el("span", "name", t.short || t.name), el("span", "score", t.score));
+  row.append(logo(t, "logo"), teamName(t), el("span", "score", t.score));
   return row;
 }
 
@@ -53,7 +59,9 @@ function card(game: Game) {
   } else {
     head.append(el("span", "status", startTime(game)));
   }
-  c.append(head, team(game.away, "away"), team(game.home, "home"));
+  c.append(head);
+  if (game.round) c.append(el("span", "game-round muted", game.round));
+  c.append(team(game.away, "away"), team(game.home, "home"));
   if (!game.final && !game.path) c.append(el("span", "stream-status muted", "Stream unavailable"));
   c.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
   return c;
@@ -85,13 +93,11 @@ const gameDate = (start: number) =>
     minute: "2-digit",
   });
 
-function detailSide(t: Team, record: string, side: "away" | "home") {
+function detailSide(t: Team, side: "away" | "home") {
   const box = el("div", `dside ${side}`);
-  const info = el("div", "dinfo");
-  const name = el("span", "dname", t.short || t.name);
+  const name = teamName(t);
   name.title = t.name;
-  info.append(name, el("span", "drecord muted", record));
-  box.append(logo(t, "logo big"), info, el("span", "dscore", t.score));
+  box.append(logo(t, "logo big"), name, el("span", "dscore", t.score));
   return box;
 }
 
@@ -183,7 +189,8 @@ function renderDetail(d: GameDetail) {
   if (d.venue) meta.append(el("span", "dvenue", d.venue));
 
   const head = el("div", "detail-head");
-  head.append(detailSide(d.away, d.awayRecord, "away"), meta, detailSide(d.home, d.homeRecord, "home"));
+  head.append(meta, detailSide(d.away, "away"), detailSide(d.home, "home"));
+  if (d.round) root.append(el("p", "detail-round game-round muted", d.round));
   root.append(head);
 
   if (d.periods.length) root.append(lineScore(d));
@@ -247,7 +254,7 @@ function scheduleRow(game: ScheduledGame) {
   const row = el("div", "match");
   const side = (t: Team) => {
     const s = el("span", "side");
-    s.append(logo(t, "logo small"), el("span", "", t.short || t.name));
+    s.append(logo(t, "logo small"), teamName(t));
     s.title = t.name;
     return s;
   };
@@ -258,6 +265,7 @@ function scheduleRow(game: ScheduledGame) {
     side(game.home),
     el("span", "tv muted", game.broadcasts.join(" · ")),
   );
+  if (game.round) row.append(el("span", "game-round muted", game.round));
   return row;
 }
 

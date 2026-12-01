@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -88,6 +90,7 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 			for _, homeFirst := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s/id=%s/homeFirst=%t", state, id, homeFirst), func(t *testing.T) {
 					e := finalEvent("401")
+					e.Season.Type = espnRegularSeason
 					c := &e.Competitions[0]
 					c.Status.Type.State = state
 					c.Status.Type.Completed = state == "post"
@@ -101,6 +104,8 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 						{HomeAway: "home", Score: "116", Team: espnTeam{Abbreviation: "PHI", DisplayName: sixers.Name, ShortDisplayName: sixers.Short, Color: "006bb6"}},
 						{HomeAway: "away", Score: "101", Team: espnTeam{Abbreviation: "CHI", DisplayName: bulls.Name, ShortDisplayName: bulls.Short, Color: "ce1141"}},
 					}
+					c.Competitors[0].Records = []espnRecord{{Type: "total", Summary: "16-5"}}
+					c.Competitors[1].Records = []espnRecord{{Type: "total", Summary: "7-12"}}
 					if !homeFirst {
 						c.Competitors[0], c.Competitors[1] = c.Competitors[1], c.Competitors[0]
 					}
@@ -115,6 +120,7 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 					}
 					g = games[0]
 					wantHome, wantAway := sixers, bulls
+					wantHome.Standing, wantAway.Standing = "16–5", "7–12"
 					if state == "pre" {
 						wantHome.Score, wantAway.Score = "", ""
 					} else {
@@ -135,6 +141,97 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRegularSeasonStandings(t *testing.T) {
+	var requests int
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.Path != "/apis/v2/sports/basketball/nba/standings" || req.URL.Query().Get("season") != "2027" {
+			t.Errorf("unexpected ESPN request: %s", req.URL)
+		}
+		return sourceResponse(req, http.StatusOK, `{"children":[
+		  {"abbreviation":"East","isConference":true,"standings":{"entries":[
+		    {"team":{"id":"5"},"stats":[{"type":"playoffseed","displayValue":"3"},{"type":"total","displayValue":"12-8"}]}
+		  ]}}
+		]}`), nil
+	})
+	e := finalEvent("401")
+	e.Season = espnSeason{Year: 2027, Type: espnRegularSeason}
+	e.Competitions[0].Competitors[0].Team.ID = "5"
+	e.Competitions[0].Competitors[1].Team.ID = "25"
+	e.Competitions[0].Competitors[1].Records = []espnRecord{{Type: "total", Summary: "15-4"}}
+	e.standings = e.Season.standings(t.Context())
+	card, _ := gameFromEvent(e)
+	if card.Home.Standing != "#3 East · 12–8" || card.Away.Standing != "15–4" {
+		t.Errorf("card standings = %q and %q; want a conference rank with record and a fallback record", card.Home.Standing, card.Away.Standing)
+	}
+	e.standings = e.Season.standings(t.Context())
+	row, _ := scheduledGame(e)
+	if row.Home.Standing != card.Home.Standing || row.Away.Standing != card.Away.Standing || requests != 1 {
+		t.Errorf("schedule standings = %q and %q after %d standings requests", row.Home.Standing, row.Away.Standing, requests)
+	}
+}
+
+func TestPostseasonScoreboard(t *testing.T) {
+	var e espnEvent
+	if err := json.Unmarshal([]byte(`{
+	  "season":{"type":3,"year":2026},
+	  "competitions":[{
+	    "competitors":[
+	      {"homeAway":"away","team":{"id":"20","displayName":"Philadelphia 76ers"},"record":"0-2","records":[{"type":"total","summary":"45-37"}]},
+	      {"homeAway":"home","team":{"id":"18","displayName":"New York Knicks"},"records":[{"type":"total","summary":"53-29"}]}
+	    ],
+	    "series":{"type":"playoff","competitors":[{"id":"18","wins":2},{"id":"20","wins":0}]},
+	    "notes":[{"type":"event","headline":"East Semifinals - Game 2"}]
+	  }]
+	}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		seasonType        int
+		round, home, away string
+	}{
+		{espnPlayoffs, "East Semifinals - Game 2", "2–0 series", "0–2 series"},
+		// ESPN can include a playoff series for the same opponents in an NBA Cup game.
+		{espnRegularSeason, "", "53–29", "45–37"},
+	} {
+		e.Season.Type = tt.seasonType
+		g, ok := gameFromEvent(e)
+		if !ok || g.Round != tt.round || g.Home.Standing != tt.home || g.Away.Standing != tt.away {
+			t.Errorf("season type %d: round %q, home %q, away %q", tt.seasonType, g.Round, g.Home.Standing, g.Away.Standing)
+		}
+	}
+}
+
+func TestPlayoffSummaryUsesPlayoffSeries(t *testing.T) {
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		return sourceResponse(req, http.StatusOK, `{"header":{
+		  "season":{"type":3,"year":2026},
+		  "gameNote":"East Semifinals - Game 2",
+		  "competitions":[{
+		    "status":{"type":{"state":"post","detail":"Final"}},
+		    "competitors":[
+		      {"homeAway":"home","team":{"id":"18","displayName":"New York Knicks"},"score":"108","record":[{"type":"total","summary":"53-29"}]},
+		      {"homeAway":"away","team":{"id":"20","displayName":"Philadelphia 76ers"},"score":"102","record":[{"type":"total","summary":"45-37"}]}
+		    ],
+		    "series":[
+		      {"type":"season","competitors":[{"id":"18","wins":2},{"id":"20","wins":2}]},
+		      {"type":"playoff","competitors":[{"id":"20","wins":0},{"id":"18","wins":2}]}
+		    ]
+		  }]
+		}}`), nil
+	})
+	detail, err := fetchSummary(t.Context(), "401871160")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Round != "East Semifinals - Game 2" || detail.Home.Standing != "2–0 series" || detail.Away.Standing != "0–2 series" {
+		t.Errorf("playoff detail = %+v", detail)
+	}
+	if detail.HomeRecord != "53-29" || detail.AwayRecord != "45-37" {
+		t.Errorf("summary records = %q and %q", detail.HomeRecord, detail.AwayRecord)
 	}
 }
 
