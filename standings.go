@@ -20,9 +20,13 @@ type espnStanding struct {
 	record     string
 }
 
+func (s espnStanding) hasRank() bool {
+	return s.rank > 0 && s.conference != ""
+}
+
 func (s espnStanding) label(fallbackRecord string) string {
 	record := strings.ReplaceAll(cmp.Or(s.record, fallbackRecord), "-", "–")
-	if s.rank <= 0 || s.conference == "" {
+	if !s.hasRank() {
 		return record
 	}
 	rank := fmt.Sprintf("#%d %s", s.rank, s.conference)
@@ -34,7 +38,7 @@ func (s espnStanding) label(fallbackRecord string) string {
 
 type standingsSnapshot struct {
 	teams map[string]espnStanding
-	at    time.Time
+	at    time.Time // last refresh attempt
 }
 
 var standingsCache = struct {
@@ -42,28 +46,45 @@ var standingsCache = struct {
 	seasons map[int]standingsSnapshot
 }{seasons: map[int]standingsSnapshot{}}
 
-// The scoreboard dates and detail view share this lookup. Standings are
-// optional, so limit how long they can delay scores and fall back to the
-// competitor's record if the conference standings are unavailable.
+// The game list, schedule, and detail view share the last usable standings
+// for each season. Limit refresh time so standings cannot hold up scores.
 func (s espnSeason) standings(ctx context.Context) map[string]espnStanding {
 	if s.Type != espnRegularSeason || s.Year <= 0 {
 		return nil
 	}
 	standingsCache.Lock()
 	defer standingsCache.Unlock()
-	if snapshot := standingsCache.seasons[s.Year]; time.Since(snapshot.at) < time.Minute {
+	snapshot := standingsCache.seasons[s.Year]
+	now := time.Now()
+	if now.Sub(snapshot.at) < time.Minute || ctx.Err() != nil {
 		return snapshot.teams
-	}
-	if ctx.Err() != nil {
-		return nil
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	teams := fetchStandings(requestCtx, s.Year)
-	if ctx.Err() == nil {
-		standingsCache.seasons[s.Year] = standingsSnapshot{teams: teams, at: time.Now()}
+	if ctx.Err() != nil {
+		return snapshot.teams
 	}
-	return teams
+	if canReplaceStandings(snapshot.teams, teams) {
+		snapshot.teams = teams
+	}
+	snapshot.at = now
+	standingsCache.seasons[s.Year] = snapshot
+	return snapshot.teams
+}
+
+// Keep ranks from a single table so a partial refresh cannot remove ranks
+// or mix teams' positions from different points in time.
+func canReplaceStandings(previous, next map[string]espnStanding) bool {
+	if len(next) == 0 {
+		return false
+	}
+	for id, standing := range previous {
+		if standing.hasRank() && !next[id].hasRank() {
+			return false
+		}
+	}
+	return true
 }
 
 func fetchStandings(ctx context.Context, year int) map[string]espnStanding {

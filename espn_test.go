@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -172,6 +173,66 @@ func TestRegularSeasonStandings(t *testing.T) {
 	if row.Home.Standing != card.Home.Standing || row.Away.Standing != card.Away.Standing || requests != 1 {
 		t.Errorf("schedule standings = %q and %q after %d standings requests", row.Home.Standing, row.Away.Standing, requests)
 	}
+}
+
+func TestStandingsRefreshKeepsRanks(t *testing.T) {
+	const initial = `{"children":[{"abbreviation":"East","isConference":true,"standings":{"entries":[
+	  {"team":{"id":"5"},"stats":[{"type":"playoffseed","displayValue":"3"}]},
+	  {"team":{"id":"11"},"stats":[{"type":"playoffseed","displayValue":"12"}]}
+	]}}]}`
+	const partial = `{"children":[{"abbreviation":"East","isConference":true,"standings":{"entries":[
+	  {"team":{"id":"5"},"stats":[{"type":"playoffseed","displayValue":"4"}]},
+	  {"team":{"id":"11"},"stats":[{"type":"total","displayValue":"6-14"}]}
+	]}}]}`
+	const updated = `{"children":[{"abbreviation":"East","isConference":true,"standings":{"entries":[
+	  {"team":{"id":"5"},"stats":[{"type":"playoffseed","displayValue":"4"}]},
+	  {"team":{"id":"11"},"stats":[{"type":"playoffseed","displayValue":"11"}]}
+	]}}]}`
+	season := espnSeason{Year: 2027, Type: espnRegularSeason}
+	status, body := http.StatusOK, initial
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		return sourceResponse(req, status, body), nil
+	})
+	expire := func() {
+		standingsCache.Lock()
+		defer standingsCache.Unlock()
+		snapshot := standingsCache.seasons[season.Year]
+		snapshot.at = time.Time{}
+		standingsCache.seasons[season.Year] = snapshot
+	}
+	check := func(t *testing.T, ctx context.Context, cavaliers, pacers int) {
+		t.Helper()
+		teams := season.standings(ctx)
+		if teams["5"].rank != cavaliers || teams["11"].rank != pacers {
+			t.Errorf("refreshed ranks = %d and %d; want %d and %d", teams["5"].rank, teams["11"].rank, cavaliers, pacers)
+		}
+	}
+	check(t, t.Context(), 3, 12)
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"unavailable", http.StatusServiceUnavailable, ""},
+		{"malformed", http.StatusOK, `{"children":`},
+		{"empty", http.StatusOK, `{"children":[]}`},
+		{"partial", http.StatusOK, partial},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expire()
+			status, body = tt.status, tt.body
+			check(t, t.Context(), 3, 12)
+		})
+	}
+	t.Run("canceled", func(t *testing.T) {
+		expire()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		check(t, ctx, 3, 12)
+	})
+	expire()
+	status, body = http.StatusOK, updated
+	check(t, t.Context(), 4, 11)
 }
 
 func TestPostseasonScoreboard(t *testing.T) {
