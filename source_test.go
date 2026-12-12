@@ -27,6 +27,7 @@ func mockSourceClient(t *testing.T, transport sourceTransport) {
 	restoreSource = func(context.Context, string) ([]Game, string, error) {
 		return nil, "", &SourceError{Host: "browser", NeedsVerification: true}
 	}
+	oldESPNHost := espnHostIndex.Swap(0)
 	scoreboardDays.Lock()
 	oldDays := scoreboardDays.day
 	scoreboardDays.day = map[string]espnDay{}
@@ -35,15 +36,23 @@ func mockSourceClient(t *testing.T, transport sourceTransport) {
 	oldStandings := standingsCache.seasons
 	standingsCache.seasons = map[int]standingsSnapshot{}
 	standingsCache.Unlock()
+	scheduleCache.Lock()
+	oldScheduleEvents, oldScheduleAt := scheduleCache.events, scheduleCache.at
+	scheduleCache.events, scheduleCache.at = nil, time.Time{}
+	scheduleCache.Unlock()
 	t.Cleanup(func() {
 		client = oldClient
 		restoreSource = oldRestore
+		espnHostIndex.Store(oldESPNHost)
 		scoreboardDays.Lock()
 		scoreboardDays.day = oldDays
 		scoreboardDays.Unlock()
 		standingsCache.Lock()
 		standingsCache.seasons = oldStandings
 		standingsCache.Unlock()
+		scheduleCache.Lock()
+		scheduleCache.events, scheduleCache.at = oldScheduleEvents, oldScheduleAt
+		scheduleCache.Unlock()
 	})
 }
 
@@ -109,7 +118,7 @@ func TestGamesKeepsScoresWhenSourceNeedsVerification(t *testing.T) {
 	board, _ := json.Marshal(map[string]any{"events": events})
 	date := time.Now().In(eastern).Format("20060102")
 	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host == "site.api.espn.com" {
+		if isESPNHost(req.URL.Host) {
 			body := `{"events":[]}`
 			if req.URL.Query().Get("dates") == date {
 				body = string(board)
@@ -159,7 +168,7 @@ func TestGamesHandlesEmptyAndFailedServices(t *testing.T) {
 				if failESPN {
 					return sourceResponse(req, 503, "unavailable"), nil
 				}
-				if req.URL.Host == "site.api.espn.com" {
+				if isESPNHost(req.URL.Host) {
 					return sourceResponse(req, 200, `{"events":[]}`), nil
 				}
 				return sourceResponse(req, 200, `<div id="se-live-matches"></div>`), nil
@@ -207,10 +216,10 @@ func TestGamesOldRedirectDoesNotReplaceNewSelection(t *testing.T) {
 	body := sourceFixture(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Host {
-		case "site.api.espn.com":
+		switch {
+		case isESPNHost(req.URL.Host):
 			return sourceResponse(req, 200, `{"events":[]}`), nil
-		case "old.streameast.test":
+		case req.URL.Host == "old.streameast.test":
 			close(started)
 			<-release
 			resp := sourceResponse(req, 302, "")

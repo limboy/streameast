@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -367,5 +370,134 @@ func TestSortGames(t *testing.T) {
 		if games[i].ID != id {
 			t.Errorf("games[%d] = %q, want %q", i, games[i].ID, id)
 		}
+	}
+}
+
+func TestESPNHostFallback(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		hosts    []string
+		statuses = map[string]int{
+			"site.web.api.espn.com": http.StatusOK,
+			"site.api.espn.com":     http.StatusOK,
+		}
+		lastHeader http.Header
+	)
+	boardJSON, err := json.Marshal(map[string]any{"events": []espnEvent{finalEvent("401")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		hosts = append(hosts, req.URL.Host)
+		status := statuses[req.URL.Host]
+		lastHeader = req.Header.Clone()
+		mu.Unlock()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return sourceResponse(req, status, "blocked"), nil
+		}
+		return sourceResponse(req, http.StatusOK, string(boardJSON)), nil
+	})
+
+	takeHosts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(hosts)
+		hosts = nil
+		return out
+	}
+
+	// 1. Primary host succeeds in 1 request with expected browser/JSON headers.
+	events, err := fetchScoreboard(t.Context(), "20261102")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("primary fetchScoreboard = %d events, %v", len(events), err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.web.api.espn.com"}) {
+		t.Fatalf("primary hosts = %v, want [site.web.api.espn.com]", got)
+	}
+	mu.Lock()
+	hdr := lastHeader
+	mu.Unlock()
+	if hdr.Get("User-Agent") != userAgent ||
+		hdr.Get("Accept") != "application/json" ||
+		hdr.Get("Accept-Language") != "en-US,en;q=0.9" {
+		t.Fatalf("unexpected ESPN request headers: %+v", hdr)
+	}
+
+	// 2. Primary 403 falls back to site.api.espn.com and sticks to it.
+	mu.Lock()
+	statuses["site.web.api.espn.com"] = http.StatusForbidden
+	statuses["site.api.espn.com"] = http.StatusOK
+	mu.Unlock()
+	if events, err := fetchScoreboard(t.Context(), "20261102"); err != nil || len(events) != 1 {
+		t.Fatalf("fallback fetchScoreboard = %d events, %v", len(events), err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.web.api.espn.com", "site.api.espn.com"}) {
+		t.Fatalf("fallback hosts = %v, want [site.web.api.espn.com site.api.espn.com]", got)
+	}
+	if events, err := fetchScoreboard(t.Context(), "20261102"); err != nil || len(events) != 1 {
+		t.Fatalf("sticky fallback fetchScoreboard = %d events, %v", len(events), err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.api.espn.com"}) {
+		t.Fatalf("sticky fallback hosts = %v, want [site.api.espn.com]", got)
+	}
+
+	// 3. When sticky fallback returns 403, switches back to site.web.api.espn.com.
+	mu.Lock()
+	statuses["site.api.espn.com"] = http.StatusForbidden
+	statuses["site.web.api.espn.com"] = http.StatusOK
+	mu.Unlock()
+	if events, err := fetchScoreboard(t.Context(), "20261102"); err != nil || len(events) != 1 {
+		t.Fatalf("switch-back fetchScoreboard = %d events, %v", len(events), err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.api.espn.com", "site.web.api.espn.com"}) {
+		t.Fatalf("switch-back hosts = %v, want [site.api.espn.com site.web.api.espn.com]", got)
+	}
+	if events, err := fetchScoreboard(t.Context(), "20261102"); err != nil || len(events) != 1 {
+		t.Fatalf("post-switch fetchScoreboard = %d events, %v", len(events), err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.web.api.espn.com"}) {
+		t.Fatalf("post-switch hosts = %v, want [site.web.api.espn.com]", got)
+	}
+
+	// 4. When both hosts fail, returns the primary error rather than the fallback's 403.
+	mu.Lock()
+	statuses["site.web.api.espn.com"] = http.StatusNotFound
+	statuses["site.api.espn.com"] = http.StatusForbidden
+	mu.Unlock()
+	_, err = fetchScoreboard(t.Context(), "20261102")
+	if err == nil || !strings.Contains(err.Error(), "Not Found") {
+		t.Fatalf("both-failed error = %v, want Not Found from primary", err)
+	}
+	if got := takeHosts(); !slices.Equal(got, []string{"site.web.api.espn.com", "site.api.espn.com"}) {
+		t.Fatalf("both-failed hosts = %v, want [site.web.api.espn.com site.api.espn.com]", got)
+	}
+
+	// 5. Already-canceled context does not retry the second host.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := fetchScoreboard(canceledCtx, "20261102"); err == nil {
+		t.Fatal("canceled fetchScoreboard succeeded")
+	}
+	if got := takeHosts(); len(got) > 1 {
+		t.Fatalf("canceled hosts = %v, want at most 1 attempt without retry", got)
+	}
+
+	// 6. FetchSchedule succeeds across host fallback.
+	espnHostIndex.Store(0)
+	mu.Lock()
+	statuses["site.web.api.espn.com"] = http.StatusForbidden
+	statuses["site.api.espn.com"] = http.StatusOK
+	mu.Unlock()
+	games, err := FetchSchedule(t.Context(), 1)
+	if err != nil || len(games) == 0 {
+		t.Fatalf("FetchSchedule = %d games, %v", len(games), err)
+	}
+	got := takeHosts()
+	if !slices.Contains(got, "site.web.api.espn.com") || !slices.Contains(got, "site.api.espn.com") {
+		t.Fatalf("FetchSchedule hosts = %v, want fallback from primary to secondary", got)
 	}
 }

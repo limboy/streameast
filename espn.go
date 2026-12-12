@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,13 +24,66 @@ var eastern = func() *time.Location {
 }()
 
 const (
-	scoreboardURL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s"
-	summaryURL    = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=%s"
+	scoreboardPath = "/apis/site/v2/sports/basketball/nba/scoreboard?dates=%s"
+	summaryPath    = "/apis/site/v2/sports/basketball/nba/summary?event=%s"
 
 	espnRegularSeason = 2
 	espnPlayoffs      = 3
 	espnPlayIn        = 5
 )
+
+// espnHosts are tried in order: site.web.api.espn.com serves the same NBA JSON
+// endpoints without Akamai blocks that hit site.api.espn.com on some networks.
+var espnHosts = []string{
+	"site.web.api.espn.com",
+	"site.api.espn.com",
+}
+
+var espnHostIndex atomic.Int32
+
+func isESPNHost(host string) bool {
+	return slices.Contains(espnHosts, host)
+}
+
+func espnGet(ctx context.Context, path string) (*http.Response, error) {
+	start := int(espnHostIndex.Load()) % len(espnHosts)
+	var firstErr error
+	for i := range espnHosts {
+		if i > 0 && ctx.Err() != nil {
+			return nil, firstErr
+		}
+		idx := (start + i) % len(espnHosts)
+		req, err := http.NewRequestWithContext(ctx, "GET", "https://"+espnHosts[idx]+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		resp, err := client.Do(req)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if ctx.Err() != nil {
+				return nil, firstErr
+			}
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			if idx != start {
+				espnHostIndex.CompareAndSwap(int32(start), int32(idx))
+			}
+			return resp, nil
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("ESPN answered %s", resp.Status)
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		resp.Body.Close()
+	}
+	return nil, firstErr
+}
 
 type espnSeason struct {
 	Year int `json:"year"`
@@ -255,18 +310,11 @@ func espnTime(s string) (time.Time, error) {
 }
 
 func fetchScoreboard(ctx context.Context, date string) ([]espnEvent, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(scoreboardURL, date), nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
+	resp, err := espnGet(ctx, fmt.Sprintf(scoreboardPath, date))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ESPN answered %s", resp.Status)
-	}
 	var board struct {
 		Events []espnEvent `json:"events"`
 	}

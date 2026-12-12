@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 )
@@ -94,18 +93,11 @@ var statDefs = []struct {
 var leaderCategories = []string{"points", "rebounds", "assists"}
 
 func fetchSummary(ctx context.Context, id string) (GameDetail, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(summaryURL, id), nil)
-	if err != nil {
-		return GameDetail{}, err
-	}
-	resp, err := client.Do(req)
+	resp, err := espnGet(ctx, fmt.Sprintf(summaryPath, id))
 	if err != nil {
 		return GameDetail{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return GameDetail{}, fmt.Errorf("ESPN answered %s", resp.Status)
-	}
 	var s struct {
 		Header struct {
 			Season       espnSeason `json:"season"`

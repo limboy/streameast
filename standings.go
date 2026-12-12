@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const standingsURL = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings?season=%d&seasontype=2"
+const standingsPath = "/apis/v2/sports/basketball/nba/standings?season=%d&seasontype=2"
 
 type espnStanding struct {
 	conference string
@@ -88,18 +87,11 @@ func canReplaceStandings(previous, next map[string]espnStanding) bool {
 }
 
 func fetchStandings(ctx context.Context, year int) map[string]espnStanding {
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(standingsURL, year), nil)
-	if err != nil {
-		return nil
-	}
-	resp, err := client.Do(req)
+	resp, err := espnGet(ctx, fmt.Sprintf(standingsPath, year))
 	if err != nil {
 		return nil
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
 	var table struct {
 		Children []struct {
 			IsConference bool   `json:"isConference"`
