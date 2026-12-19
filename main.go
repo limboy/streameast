@@ -28,6 +28,7 @@ type Settings struct {
 	Site     string `json:"site"`               // an origin, e.g. "https://v2.streameast.ga"
 	Provider string `json:"provider,omitempty"` // provider ID: "streameast"
 	Server   int    `json:"server,omitempty"`   // the server last watched, 1 when 0
+	Pinned   *Game  `json:"pinned,omitempty"`   // game whose live score is in the menu bar
 }
 
 // NBA is the service the game list calls.
@@ -35,6 +36,7 @@ type NBA struct {
 	mu       sync.Mutex
 	settings Settings
 	restored map[string]bool // sites tried in a hidden browser
+	wake     chan struct{}   // tells the menu bar loop to update now
 }
 
 func settingsPath() string {
@@ -53,7 +55,18 @@ func loadSettings() Settings {
 	if s.Site == "" || strings.Contains(s.Site, "streamseaste") {
 		s.Site = defaultSite
 	}
+	dropStalePin(&s, time.Now())
 	return s
+}
+
+// dropStalePin forgets a pinned game that cannot be shown any more: without a
+// stream, final, or started over 12 hours ago.
+func dropStalePin(s *Settings, now time.Time) {
+	p := s.Pinned
+	if p != nil && (p.Path == "" || p.Final ||
+		(p.Start > 0 && now.Sub(time.Unix(p.Start, 0)) > 12*time.Hour)) {
+		s.Pinned = nil
+	}
 }
 
 func (n *NBA) save() {
@@ -78,7 +91,63 @@ func (n *NBA) site() string {
 func (n *NBA) Settings() Settings {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.settings
+	s := n.settings
+	if s.Pinned != nil {
+		g := *s.Pinned
+		s.Pinned = &g
+	}
+	return s
+}
+
+// pinnedGame returns the pinned game, or nil when none is pinned.
+func (n *NBA) pinnedGame() *Game {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.settings.Pinned == nil {
+		return nil
+	}
+	g := *n.settings.Pinned
+	return &g
+}
+
+// signalPinned wakes the menu bar loop to show, update or remove its tray icon.
+func (n *NBA) signalPinned() {
+	if n.wake == nil {
+		return
+	}
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Pin puts game's live score in the menu bar, replacing any pinned game.
+// Clicking the menu bar score opens the game's player.
+func (n *NBA) Pin(game Game) (Settings, error) {
+	if !game.Live || game.Final || game.Path == "" {
+		return n.Settings(), errors.New("only live games with a stream can be pinned")
+	}
+	n.mu.Lock()
+	n.settings.Pinned = &game
+	n.save()
+	n.mu.Unlock()
+	n.signalPinned()
+	return n.Settings(), nil
+}
+
+// Unpin removes the pinned game's score from the menu bar.
+func (n *NBA) Unpin() Settings {
+	n.mu.Lock()
+	had := n.settings.Pinned != nil
+	if had {
+		n.settings.Pinned = nil
+		n.save()
+	}
+	n.mu.Unlock()
+	if had {
+		n.signalPinned()
+	}
+	return n.Settings()
 }
 
 // SetSite checks that site, a domain or URL such as "streameast.ga", lists
@@ -253,6 +322,7 @@ type GameList struct {
 	Site              string `json:"site"`
 	SourceError       string `json:"sourceError"`
 	NeedsVerification bool   `json:"needsVerification"`
+	Pinned            *Game  `json:"pinned,omitempty"`
 }
 
 // Games lists today's NBA games from the site and ESPN independently, and
@@ -282,7 +352,7 @@ func (n *NBA) Games(ctx context.Context) (GameList, error) {
 	})
 	wg.Go(func() { events, scoreErr = espnToday(ctx) })
 	wg.Wait()
-	result := GameList{Site: site, Games: []Game{}}
+	result := GameList{Site: site, Games: []Game{}, Pinned: n.pinnedGame()}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -391,7 +461,7 @@ func appMenu() *mygo.Menu {
 
 func main() {
 	configureUpdates()
-	nba := &NBA{}
+	nba := &NBA{wake: make(chan struct{}, 1)}
 	mygo.Bind(nba)
 	mygo.App.SetMenu(appMenu())
 	if runtime.GOOS == "darwin" {
@@ -409,6 +479,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		nba.settings = loadSettings()
 		showMainWindow()
+		go nba.runMenuBar()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

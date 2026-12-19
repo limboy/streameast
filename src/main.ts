@@ -53,6 +53,68 @@ function detailsButton(game: Game) {
   return b;
 }
 
+function isPinned(game: Game) {
+  return pinnedPath !== "" && game.path === pinnedPath;
+}
+
+function setPinButtonState(b: HTMLButtonElement, on: boolean) {
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", String(on));
+  const label = on ? "Unpin from menu bar" : "Pin live score to menu bar";
+  b.title = label;
+  b.setAttribute("aria-label", label);
+}
+
+function pinButton(game: Game) {
+  const b = el("button", "game-pin");
+  b.type = "button";
+  b.dataset.path = game.path;
+  b.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+  b.onclick = () => togglePin(game);
+  setPinButtonState(b, isPinned(game));
+  return b;
+}
+
+function updatePinButtons() {
+  for (const b of document.querySelectorAll<HTMLButtonElement>(".game-pin")) {
+    setPinButtonState(b, b.dataset.path === pinnedPath && pinnedPath !== "");
+  }
+}
+
+// Backend-initiated unpins (tray menu, game over, lost game) do not reach the
+// page, so re-read the pinned game when the user comes back to it.
+async function syncPin() {
+  if (pinBusy) return;
+  const rev = pinRevision;
+  try {
+    const settings = await NBA.settings();
+    if (rev !== pinRevision || pinBusy) return;
+    pinnedPath = settings?.pinned?.path ?? "";
+    updatePinButtons();
+  } catch {}
+}
+
+async function togglePin(game: Game) {
+  if (pinBusy) return;
+  pinBusy = true;
+  pinRevision++;
+  const unpin = isPinned(game);
+  try {
+    const settings = unpin ? await NBA.unpin() : await NBA.pin(game);
+    pinnedPath = settings.pinned?.path ?? "";
+    $("#error").hidden = true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    $("#error").textContent = `Couldn't ${unpin ? "unpin" : "pin"} the game: ${message}`;
+    $("#error").hidden = false;
+  } finally {
+    pinBusy = false;
+    pinRevision++;
+    updatePinButtons();
+  }
+}
+
 function card(game: Game) {
   const state = game.live ? " live" : game.final ? " final" : "";
   const c = el("div", "game" + state);
@@ -78,8 +140,14 @@ function card(game: Game) {
   action.append(team(game.away, "away"), team(game.home, "home"));
   if (!game.final && !game.path) action.append(el("span", "stream-status muted", "Stream unavailable"));
   c.append(action);
-  // A live game's card starts the stream, so its details open from their own button.
-  if (game.live) c.append(detailsButton(game));
+  // A live game's card starts the stream, so its details and menu bar pin
+  // open from their own buttons.
+  if (game.live) {
+    const tools = el("div", "game-tools");
+    if (game.path) tools.append(pinButton(game));
+    tools.append(detailsButton(game));
+    c.append(tools);
+  }
   return c;
 }
 
@@ -269,6 +337,9 @@ let detailTimer: number | undefined;
 let detailGame: Game | null = null;
 let detailLive = false;
 let latestGames: Game[] = [];
+let pinnedPath = "";
+let pinRevision = 0;
+let pinBusy = false;
 const DETAIL_POLL_MS = 15_000;
 
 function stopDetailPoll() {
@@ -472,6 +543,7 @@ async function refresh(force = false) {
   if (gamesLoading && !force) return;
   const request = ++gamesRequest;
   const revision = sourceRevision;
+  const pinRev = pinRevision;
   gamesLoading = true;
   setBusy(true);
   try {
@@ -481,6 +553,7 @@ async function refresh(force = false) {
     const today = dayKey(new Date());
     const result = await NBA.games();
     if (request !== gamesRequest || revision !== sourceRevision) return;
+    if (pinRev === pinRevision) pinnedPath = result.pinned?.path ?? "";
     activeSite = result.site;
     if (!result.sourceError) {
       // A source check that ran before the browser was restored is stale.
@@ -716,8 +789,11 @@ document.addEventListener("keydown", (e) => {
 async function initSources() {
   try {
     const settings = await NBA.settings();
-    if (settings && settings.site && !settings.site.includes("streamseaste")) {
-      activeSite = settings.site;
+    if (settings) {
+      if (settings.site && !settings.site.includes("streamseaste")) {
+        activeSite = settings.site;
+      }
+      pinnedPath = settings.pinned?.path ?? "";
     }
   } catch {}
   renderSourceOptions(currentSources, activeSite);
@@ -751,7 +827,9 @@ setInterval(() => {
 
 // Show what changed while the page was hidden or minimized as soon as it is
 // visible again, instead of waiting for the next minute, unless a fetch just ran.
+window.addEventListener("focus", syncPin);
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) syncPin();
   if (document.hidden || Date.now() - lastPoll < VISIBLE_MIN_GAP_MS) return;
   poll();
 });

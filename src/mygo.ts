@@ -92,6 +92,7 @@ export interface GameList {
   site: string;
   sourceError: string;
   needsVerification: boolean;
+  pinned?: Game;
 }
 
 /** Leader is a team's best player in one category. */
@@ -129,6 +130,8 @@ export interface Settings {
   provider?: string;
   /** the server last watched, 1 when 0 */
   server?: number;
+  /** game whose live score is in the menu bar */
+  pinned?: Game;
 }
 
 /** Team is one side of a game. */
@@ -173,6 +176,13 @@ export const NBA = {
   games(): Promise<GameList> {
     return call("NBA.Games");
   },
+  /**
+   * Pin puts game's live score in the menu bar, replacing any pinned game.
+   * Clicking the menu bar score opens the game's player.
+   */
+  pin(game: Game): Promise<Settings> {
+    return call("NBA.Pin", game);
+  },
   /** Schedule lists the games of the next few days, from ESPN. */
   schedule(): Promise<ScheduledGame[]> {
     return call("NBA.Schedule");
@@ -187,6 +197,10 @@ export const NBA = {
   /** Settings returns the current settings. */
   settings(): Promise<Settings> {
     return call("NBA.Settings");
+  },
+  /** Unpin removes the pinned game's score from the menu bar. */
+  unpin(): Promise<Settings> {
+    return call("NBA.Unpin");
   },
   /**
    * VerifySource opens the source in the app's browser so the user can complete

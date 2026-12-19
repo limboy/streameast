@@ -7,6 +7,7 @@ A desktop app for NBA streams, live scores, and schedules. Built with Go, [MyGo]
 - Switch StreamEast mirrors with automatic source speed tests.
 - Keep scores and schedules available when a streaming source is unavailable or requires browser verification.
 - View today's games grouped into **Live & Upcoming** and **Final**, and open live or finished games for box scores, team stats, and top performers.
+- Pin a live game's score to the menu bar; click the score to open its player directly.
 - Watch in an integrated player with stream switching, ad blocking, and fullscreen support.
 - Check a three-day schedule with local start times and TV networks.
 - Native macOS title bar, light and dark themes, and **⌘R** to refresh.
