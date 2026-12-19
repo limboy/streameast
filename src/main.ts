@@ -270,15 +270,32 @@ function scheduleRow(game: ScheduledGame) {
 }
 
 // The games of the next SCHEDULE_DAYS days, by the user's own dates.
+let scheduleLoading = false;
+let scheduleShown = false;
 async function loadSchedule() {
+  if (scheduleLoading) return;
+  scheduleLoading = true;
+  try {
+    await loadScheduleOnce();
+  } finally {
+    scheduleLoading = false;
+  }
+}
+
+async function loadScheduleOnce() {
   const days = $("#days");
   let games: ScheduledGame[];
   try {
     games = await NBA.schedule();
   } catch (err) {
-    days.replaceChildren(el("p", "error", `Couldn't load the schedule: ${err instanceof Error ? err.message : err}`));
+    // Keep the last good schedule on screen; a failed background poll must
+    // not replace it with an error.
+    if (!scheduleShown) {
+      days.replaceChildren(el("p", "error", `Couldn't load the schedule: ${err instanceof Error ? err.message : err}`));
+    }
     return;
   }
+  scheduleShown = true;
   const groups: HTMLElement[] = [];
   const today = new Date();
   for (let i = 1; i <= SCHEDULE_DAYS; i++) {
@@ -308,6 +325,7 @@ let lastRefreshed: Date | null = null;
 let loadingRefreshes = 0;
 let gamesLoading = false;
 let gamesRequest = 0;
+let refreshFailures = 0;
 let sourceRevision = 0;
 let verificationSite = "";
 let sourceNeedsVerification = false;
@@ -395,8 +413,10 @@ async function refresh(force = false) {
     // With nothing to watch, the schedule moves up.
     list.hidden = !games.length;
     lastRefreshed = new Date();
+    refreshFailures = result.sourceError ? refreshFailures + 1 : 0;
   } catch (err) {
     if (request !== gamesRequest || revision !== sourceRevision) return;
+    refreshFailures++;
     const message = err instanceof Error ? err.message : String(err);
     showSourceStatus(activeSite, message, message.includes("requires browser verification"));
     $("#error").textContent = `Couldn't load games: ${message}. Check or switch the source.`;
@@ -609,10 +629,32 @@ async function initSources() {
 loadSchedule();
 initSources().then(() => triggerRefresh());
 
-// Scores and live states change: keep them fresh while the window is open.
-// The schedule is cached for 10 minutes in Go, and rolls over at midnight.
-setInterval(() => {
-  if (document.hidden) return;
+// Scores and live states change: keep them fresh while the window is open,
+// including in the background. The schedule is cached for 10 minutes in Go,
+// and rolls over at midnight.
+// The window runs unthrottled in the background (see main.go); this poll and
+// the refresh spinner are the only timer and animation in the page.
+const POLL_MS = 60_000;
+const VISIBLE_MIN_GAP_MS = 15_000;
+const MAX_BACKOFF_FACTOR = 16;
+let lastPoll = 0;
+
+function poll() {
+  lastPoll = Date.now();
   refresh();
   loadSchedule();
-}, 60_000);
+}
+
+setInterval(() => {
+  // After consecutive failures wait 2, 4, 8, then 16 minutes between tries.
+  const factor = Math.min(2 ** refreshFailures, MAX_BACKOFF_FACTOR);
+  if (refreshFailures > 0 && Date.now() - lastPoll < factor * POLL_MS - 1000) return;
+  poll();
+}, POLL_MS);
+
+// Show what changed while the page was hidden or minimized as soon as it is
+// visible again, instead of waiting for the next minute, unless a fetch just ran.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || Date.now() - lastPoll < VISIBLE_MIN_GAP_MS) return;
+  poll();
+});

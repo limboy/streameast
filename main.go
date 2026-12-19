@@ -363,6 +363,9 @@ func showMainWindow() {
 		TitleBarHeight:       40,
 		TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
 		URL:                  "/",
+		// Scores keep refreshing while the window is hidden, minimized or
+		// covered by another window, such as the player.
+		Page: mygo.PageOptions{BackgroundThrottling: mygo.ThrottlingOff},
 	})
 }
 
