@@ -42,13 +42,27 @@ function team(t: Team, side: string) {
   return row;
 }
 
+function detailsButton(game: Game) {
+  const b = el("button", "game-details");
+  b.type = "button";
+  b.title = "Game details";
+  b.setAttribute("aria-label", `Game details: ${game.away.name} @ ${game.home.name}`);
+  b.innerHTML =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 13V9"/><path d="M8 13V5"/><path d="M13 13V2"/></svg>';
+  b.onclick = () => openDetail(game);
+  return b;
+}
+
 function card(game: Game) {
   const state = game.live ? " live" : game.final ? " final" : "";
-  const c = el("button", "game" + state);
-  c.title = game.final
+  const c = el("div", "game" + state);
+  const action = el("button", "game-main");
+  action.type = "button";
+  action.title = game.final
     ? `Final: ${game.away.name} ${game.away.score} – ${game.home.score} ${game.home.name}`
     : game.path ? `Watch ${game.away.name} @ ${game.home.name}` : "Stream unavailable";
-  c.disabled = !game.final && !game.path;
+  action.disabled = !game.final && !game.path;
+  action.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
   const head = el("div", "head");
   if (game.live) {
     head.append(el("span", "pill", "LIVE"), el("span", "status", game.status));
@@ -59,11 +73,13 @@ function card(game: Game) {
   } else {
     head.append(el("span", "status", startTime(game)));
   }
-  c.append(head);
-  if (game.round) c.append(el("span", "game-round muted", game.round));
-  c.append(team(game.away, "away"), team(game.home, "home"));
-  if (!game.final && !game.path) c.append(el("span", "stream-status muted", "Stream unavailable"));
-  c.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
+  action.append(head);
+  if (game.round) action.append(el("span", "game-round muted", game.round));
+  action.append(team(game.away, "away"), team(game.home, "home"));
+  if (!game.final && !game.path) action.append(el("span", "stream-status muted", "Stream unavailable"));
+  c.append(action);
+  // A live game's card starts the stream, so its details open from their own button.
+  if (game.live) c.append(detailsButton(game));
   return c;
 }
 
@@ -178,15 +194,33 @@ function leaderBox(t: Team, list: Leader[]) {
   return box;
 }
 
-function renderDetail(d: GameDetail) {
+function renderDetail(d: GameDetail, game: Game) {
   const root = el("div", "detail-content");
   if (d.away.color) root.style.setProperty("--away-color", d.away.color);
   if (d.home.color) root.style.setProperty("--home-color", d.home.color);
 
   const meta = el("div", "dmeta");
-  meta.append(el("span", "dstatus", d.status || "Final"));
+  if (d.live) {
+    const state = el("div", "dstatus live");
+    state.append(el("span", "pill", "LIVE"));
+    if (d.status) state.append(el("span", "dstatus-text", d.status));
+    meta.append(state);
+  } else if (d.status || d.final) {
+    meta.append(el("span", "dstatus", d.status || "Final"));
+  }
   if (d.start) meta.append(el("span", "dwhen", gameDate(d.start)));
   if (d.venue) meta.append(el("span", "dvenue", d.venue));
+  // The list refreshes on its own, so the stream may have changed since opening.
+  const current = latestGames.find((g) => g.id === game.id) ?? game;
+  if (d.live && current.path) {
+    const watch = el("button", "dwatch", "Watch stream");
+    watch.type = "button";
+    watch.onclick = () => {
+      NBA.watch(latestGames.find((g) => g.id === game.id) ?? current);
+      closeDetail();
+    };
+    meta.append(watch);
+  }
 
   const head = el("div", "detail-head");
   head.append(meta, detailSide(d.away, "away"), detailSide(d.home, "home"));
@@ -208,22 +242,81 @@ function renderDetail(d: GameDetail) {
   }
 
   if (!d.periods.length && !d.stats.length && !d.awayLeaders.length) {
-    root.append(el("p", "muted", "ESPN hasn't published the details of this game yet."));
+    root.append(
+      el(
+        "p",
+        "muted",
+        d.live
+          ? "ESPN hasn't published live stats for this game yet."
+          : "ESPN hasn't published the details of this game yet.",
+      ),
+    );
   }
+  const scroller = $<HTMLElement>(".detail");
+  const scrollTop = scroller.scrollTop;
+  const focused = document.activeElement;
+  const focusClass =
+    focused instanceof HTMLElement && detailBody.contains(focused) ? focused.className : "";
   detailBody.replaceChildren(root);
+  scroller.scrollTop = scrollTop;
+  if (focusClass) root.querySelector<HTMLElement>("." + focusClass.split(/\s+/).join("."))?.focus();
+  detailLive = d.live;
+  scheduleDetailPoll();
 }
 
 let detailRequest = 0;
+let detailTimer: number | undefined;
+let detailGame: Game | null = null;
+let detailLive = false;
+let latestGames: Game[] = [];
+const DETAIL_POLL_MS = 15_000;
+
+function stopDetailPoll() {
+  if (detailTimer !== undefined) {
+    clearTimeout(detailTimer);
+    detailTimer = undefined;
+  }
+}
+
+// Live details keep their score, clock, stats and leaders fresh while open.
+function scheduleDetailPoll() {
+  stopDetailPoll();
+  const game = detailGame;
+  if (!detailLive || !detailOverlay.open || !game) return;
+  const request = detailRequest;
+  detailTimer = window.setTimeout(async () => {
+    detailTimer = undefined;
+    if (request !== detailRequest || !detailOverlay.open) return;
+    try {
+      const d = await NBA.detail(game);
+      if (request !== detailRequest) return;
+      renderDetail(d, game);
+    } catch {
+      // Keep the last good details, say they may be stale, and try again.
+      if (request !== detailRequest) return;
+      if (!detailBody.querySelector(".detail-stale")) {
+        detailBody
+          .querySelector(".detail-content")
+          ?.prepend(el("p", "detail-stale muted", "Live updates paused – retrying…"));
+      }
+      scheduleDetailPoll();
+    }
+  }, DETAIL_POLL_MS);
+}
 
 async function openDetail(game: Game) {
   const request = ++detailRequest;
+  stopDetailPoll();
+  detailGame = game;
+  detailLive = false;
   if (!detailOverlay.open) detailOverlay.showModal();
   document.body.classList.add("detail-open");
+  $<HTMLElement>(".detail").scrollTop = 0;
   detailBody.replaceChildren(el("p", "muted loading", "Loading game details…"));
   try {
     const d = await NBA.detail(game);
     if (request !== detailRequest) return;
-    renderDetail(d);
+    renderDetail(d, game);
   } catch (err) {
     if (request !== detailRequest) return;
     detailBody.replaceChildren(
@@ -234,6 +327,9 @@ async function openDetail(game: Game) {
 
 function closeDetail() {
   detailRequest++;
+  stopDetailPoll();
+  detailGame = null;
+  detailLive = false;
   detailOverlay.close();
   document.body.classList.remove("detail-open");
   detailBody.replaceChildren();
@@ -399,6 +495,7 @@ async function refresh(force = false) {
     const games = result.games.filter(
       (g) => g.live || dayKey(new Date(g.start * 1000)) === today,
     );
+    latestGames = result.games;
     $("#error").hidden = true;
     // The games still going, and still to come, stay apart from the ones
     // that are over, which are only there for their box score.

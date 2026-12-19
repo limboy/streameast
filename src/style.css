@@ -216,7 +216,7 @@ button {
   cursor: wait;
 }
 
-.game:disabled {
+.game-main:disabled {
   cursor: default;
 }
 
@@ -256,29 +256,78 @@ button {
 }
 
 .game {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  text-align: left;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 14px 16px 16px;
-  cursor: pointer;
   transition:
     background 0.15s,
     border-color 0.15s,
     transform 0.15s;
 }
 
-.game:hover {
+.game:has(.game-main:not(:disabled)):hover {
   background: var(--card-hover);
   border-color: var(--line-hover);
   transform: translateY(-1px);
 }
 
-.game:focus-visible {
+.game-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 14px 16px 16px;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.game-main:focus-visible {
   outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.game.live .head {
+  padding-right: 28px;
+}
+
+.game-details {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.game-details:hover {
+  color: var(--fg);
+  background: var(--bg);
+}
+
+.game-details:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.game-details svg {
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
 }
 
 .game .head {
@@ -614,6 +663,40 @@ body.detail-open {
   text-transform: uppercase;
 }
 
+.dstatus.live {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.dwatch {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 10px;
+  padding: 7px 14px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--accent);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+
+.dwatch:hover {
+  filter: brightness(1.06);
+}
+
+.dwatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .dwhen,
 .dvenue {
   display: inline-block;
@@ -850,6 +933,10 @@ body.detail-open {
     text-align: left;
   }
 
+  .dstatus.live {
+    justify-content: flex-start;
+  }
+
   .dwhen,
   .dvenue {
     display: inline;
@@ -886,4 +973,9 @@ body.detail-open {
   .leader-cols {
     grid-template-columns: 1fr;
   }
+}
+
+.detail-stale {
+  margin: 0 0 10px;
+  font-size: 12px;
 }

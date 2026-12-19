@@ -9,12 +9,14 @@ import (
 	"strings"
 )
 
-// GameDetail is how a game ended: its line score, team stats and top
+// GameDetail is how a game stands: its line score, team stats and top
 // performers, as ESPN has them.
 type GameDetail struct {
 	ID          string       `json:"id"`
 	Start       int64        `json:"start"`  // Unix seconds
-	Status      string       `json:"status"` // "Final", "Final/OT"
+	Status      string       `json:"status"` // "Final", "Final/OT", "4:12 - 3rd Quarter"
+	Live        bool         `json:"live"`   // being played now
+	Final       bool         `json:"final"`  // the game ended
 	Round       string       `json:"round,omitempty"`
 	Home        Team         `json:"home"`
 	Away        Team         `json:"away"`
@@ -158,10 +160,17 @@ func fetchSummary(ctx context.Context, id string) (GameDetail, error) {
 	standings := season.standings(ctx)
 	d := GameDetail{
 		ID: id, Status: c.Status.Type.Detail, Venue: s.GameInfo.Venue.FullName,
+		Live:  c.Status.Type.State == "in",
+		Final: c.Status.isFinal(),
 		Round: postseasonRound(season.Type, s.Header.GameNote),
 	}
-	if d.Status == "" && c.Status.isFinal() {
-		d.Status = "Final"
+	if d.Status == "" {
+		switch {
+		case d.Final:
+			d.Status = "Final"
+		case d.Live:
+			d.Status = "Live"
+		}
 	}
 	if t, err := espnTime(c.Date); err == nil {
 		d.Start = t.Unix()

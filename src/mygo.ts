@@ -54,15 +54,19 @@ export interface Game {
 }
 
 /**
- * GameDetail is how a game ended: its line score, team stats and top
+ * GameDetail is how a game stands: its line score, team stats and top
  * performers, as ESPN has them.
  */
 export interface GameDetail {
   id: string;
   /** Unix seconds */
   start: number;
-  /** "Final", "Final/OT" */
+  /** "Final", "Final/OT", "4:12 - 3rd Quarter" */
   status: string;
+  /** being played now */
+  live: boolean;
+  /** the game ended */
+  final: boolean;
   round?: string;
   home: Team;
   away: Team;

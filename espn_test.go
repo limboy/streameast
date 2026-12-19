@@ -297,6 +297,43 @@ func TestPlayoffSummaryUsesPlayoffSeries(t *testing.T) {
 	if detail.HomeRecord != "53-29" || detail.AwayRecord != "45-37" {
 		t.Errorf("summary records = %q and %q", detail.HomeRecord, detail.AwayRecord)
 	}
+	if detail.Live || !detail.Final {
+		t.Errorf("final detail = live:%v final:%v; want live:false final:true", detail.Live, detail.Final)
+	}
+}
+
+func TestLiveSummary(t *testing.T) {
+	mockSourceClient(t, func(req *http.Request) (*http.Response, error) {
+		return sourceResponse(req, http.StatusOK, `{"header":{
+		  "season":{"type":2,"year":2026},
+		  "competitions":[{
+		    "status":{"period":3,"type":{"state":"in","detail":"4:12 - 3rd Quarter"}},
+		    "competitors":[
+		      {"homeAway":"home","team":{"id":"18","abbreviation":"NY","displayName":"New York Knicks"},"score":"78","linescores":[{"displayValue":"25"},{"displayValue":"28"},{"displayValue":"25"}]},
+		      {"homeAway":"away","team":{"id":"20","abbreviation":"PHI","displayName":"Philadelphia 76ers"},"score":"74","linescores":[{"displayValue":"22"},{"displayValue":"26"},{"displayValue":"26"}]}
+		    ]
+		  }]
+		},"boxscore":{"teams":[
+		  {"team":{"abbreviation":"NY"},"statistics":[{"name":"fieldGoalsMade-fieldGoalsAttempted","displayValue":"30-60"},{"name":"fieldGoalPct","displayValue":"50.0"}]},
+		  {"team":{"abbreviation":"PHI"},"statistics":[{"name":"fieldGoalsMade-fieldGoalsAttempted","displayValue":"28-62"},{"name":"fieldGoalPct","displayValue":"45.2"}]}
+		]}}`), nil
+	})
+	detail, err := fetchSummary(t.Context(), "401")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.Live || detail.Final || detail.Status != "4:12 - 3rd Quarter" {
+		t.Errorf("live status = live:%v final:%v status:%q", detail.Live, detail.Final, detail.Status)
+	}
+	if detail.Home.Score != "78" || detail.Away.Score != "74" {
+		t.Errorf("live scores = %s-%s; want 78-74", detail.Home.Score, detail.Away.Score)
+	}
+	if len(detail.Periods) != 3 || len(detail.HomeLine) != 3 || detail.HomeLine[2] != "25" {
+		t.Errorf("live line score = periods:%v home:%v", detail.Periods, detail.HomeLine)
+	}
+	if len(detail.Stats) != 1 || detail.Stats[0].Home != "30-60 (50.0%)" || detail.Stats[0].HomeValue != 50 {
+		t.Errorf("live stats = %+v", detail.Stats)
+	}
 }
 
 func TestMergeEvents(t *testing.T) {
