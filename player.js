@@ -1,7 +1,7 @@
 // Runs in the game's page before its own scripts (PageOptions.PreloadScript),
 // and, since it clears the ads of the frames the player comes in, in every
 // iframe too (PageOptions.PreloadAllFrames). window.__NBA_PLAYER__ =
-// { title, path, live } comes from player.go, into the top frame alone.
+// { title, path, live } comes from player.go.
 (() => {
   const cfg = window.__NBA_PLAYER__ || {};
 
@@ -9,12 +9,26 @@
   window.open = () => null;
 
   if (window !== window.top) {
+    // The Shaka live embed repeatedly switches between 0.95x and 1.1x.
+    // In WebKit this can queue audio seconds ahead of the picture. The
+    // site configures live sync before each load, including failovers.
+    if (location.pathname === "/ClearKeyEmbed.php") {
+      document.addEventListener("shaka-ui-loaded", () => {
+        const player = document.getElementById("video")?.ui?.getControls()?.getPlayer();
+        player?.addEventListener("loading", () => {
+          if (player.getConfiguration().streaming.liveSync?.enabled) {
+            player.configure("streaming.liveSync.enabled", false);
+          }
+        });
+      });
+    }
+
     // The player is an iframe two origins deep (/iframe → wikisport →
     // the player's own host), and the ads there lay a transparent div over
     // the whole frame, at the top z-index, which eats the click that starts
     // playback: each click on the video goes to it instead, and with popups
-    // blocked nothing ever comes of it. Nothing else here is ours in a
-    // frame: the frame's scripts include the player's own, so they stay.
+    // blocked nothing ever comes of it. The frame's scripts include the
+    // player's own, so they stay.
     const playerSide = (el) =>
       el.tagName === "VIDEO" ||
       (el.closest && el.closest("#jwplayer, .jwplayer, #player-container, #unmuteBtn, video"));
