@@ -500,8 +500,7 @@ func applyEvent(game *Game, e espnEvent) {
 	}
 }
 
-// gameFromEvent builds a score card without a stream URL. The frontend only
-// offers playback for games that also have a path from the streaming site.
+// gameFromEvent builds a Game card directly from an ESPN scoreboard event.
 func gameFromEvent(e espnEvent) (Game, bool) {
 	c, ok := e.comp()
 	if !ok {

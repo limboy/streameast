@@ -10,6 +10,8 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
   return e;
 };
 
+const gameKey = (game: Game) => game.espnId || game.id;
+
 const startTime = (game: Game) =>
   new Date(game.start * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -42,19 +44,8 @@ function team(t: Team, side: string) {
   return row;
 }
 
-function detailsButton(game: Game) {
-  const b = el("button", "game-details");
-  b.type = "button";
-  b.title = "Game details";
-  b.setAttribute("aria-label", `Game details: ${game.away.name} @ ${game.home.name}`);
-  b.innerHTML =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 13V9"/><path d="M8 13V5"/><path d="M13 13V2"/></svg>';
-  b.onclick = () => openDetail(game);
-  return b;
-}
-
 function isPinned(game: Game) {
-  return pinnedPath !== "" && game.path === pinnedPath;
+  return pinnedID !== "" && gameKey(game) === pinnedID;
 }
 
 function setPinButtonState(b: HTMLButtonElement, on: boolean) {
@@ -68,7 +59,7 @@ function setPinButtonState(b: HTMLButtonElement, on: boolean) {
 function pinButton(game: Game) {
   const b = el("button", "game-pin");
   b.type = "button";
-  b.dataset.path = game.path;
+  b.dataset.id = gameKey(game);
   b.innerHTML =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
   b.onclick = () => togglePin(game);
@@ -76,9 +67,31 @@ function pinButton(game: Game) {
   return b;
 }
 
+function watchButton(game: Game) {
+  const b = el("button", "game-watch");
+  b.type = "button";
+  b.title = `Watch ${game.away.name} @ ${game.home.name}`;
+  b.setAttribute("aria-label", b.title);
+  b.innerHTML =
+    '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 3.2v9.6a.6.6 0 0 0 .92.51l7.6-4.8a.6.6 0 0 0 0-1.02l-7.6-4.8A.6.6 0 0 0 4 3.2Z"/></svg>';
+  b.onclick = () => watchGame(game);
+  return b;
+}
+
 function updatePinButtons() {
   for (const b of document.querySelectorAll<HTMLButtonElement>(".game-pin")) {
-    setPinButtonState(b, b.dataset.path === pinnedPath && pinnedPath !== "");
+    setPinButtonState(b, b.dataset.id === pinnedID && pinnedID !== "");
+  }
+}
+
+async function watchGame(game: Game) {
+  try {
+    await NBA.watch(game);
+    $("#error").hidden = true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    $("#error").textContent = `Couldn't open stream: ${message}`;
+    $("#error").hidden = false;
   }
 }
 
@@ -90,7 +103,7 @@ async function syncPin() {
   try {
     const settings = await NBA.settings();
     if (rev !== pinRevision || pinBusy) return;
-    pinnedPath = settings?.pinned?.path ?? "";
+    pinnedID = settings?.pinned ? gameKey(settings.pinned) : "";
     updatePinButtons();
   } catch {}
 }
@@ -102,7 +115,7 @@ async function togglePin(game: Game) {
   const unpin = isPinned(game);
   try {
     const settings = unpin ? await NBA.unpin() : await NBA.pin(game);
-    pinnedPath = settings.pinned?.path ?? "";
+    pinnedID = settings.pinned ? gameKey(settings.pinned) : "";
     $("#error").hidden = true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -122,17 +135,14 @@ function card(game: Game) {
   action.type = "button";
   action.title = game.final
     ? `Final: ${game.away.name} ${game.away.score} – ${game.home.score} ${game.home.name}`
-    : !game.path ? "Stream unavailable"
-    : game.pro ? `${game.away.name} @ ${game.home.name}: no free stream, Pro members only`
-    : `Watch ${game.away.name} @ ${game.home.name}`;
-  action.disabled = !game.final && !game.path;
-  action.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
+    : `${game.away.name} @ ${game.home.name} — game details`;
+  action.onclick = () => openDetail(game);
+
   const head = el("div", "head");
   if (game.live) {
     head.append(el("span", "pill", "LIVE"), el("span", "status", game.status));
   } else if (game.final) {
     head.append(el("span", "pill final", "FINAL"));
-    // "Final/OT" is worth saying; plain "Final" would just repeat the pill.
     if (game.status && game.status !== "Final") head.append(el("span", "status", game.status));
   } else {
     head.append(el("span", "status", startTime(game)));
@@ -140,19 +150,15 @@ function card(game: Game) {
   action.append(head);
   if (game.round) action.append(el("span", "game-round muted", game.round));
   action.append(team(game.away, "away"), team(game.home, "home"));
-  if (!game.final && !game.path) action.append(el("span", "stream-status muted", "Stream unavailable"));
-  if (!game.final && game.path && game.pro) {
-    const note = el("span", "stream-status muted");
-    note.append(el("span", "pill pro", "PRO"), " No free stream");
-    action.append(note);
+  if (!game.final && game.streamUrl) {
+    action.append(el("span", "stream-status muted", "Custom stream attached"));
   }
   c.append(action);
-  // A live game's card starts the stream, so its details and menu bar pin
-  // open from their own buttons.
-  if (game.live) {
+
+  if (game.live || (!game.final && game.streamUrl)) {
     const tools = el("div", "game-tools");
-    if (game.path) tools.append(pinButton(game));
-    tools.append(detailsButton(game));
+    if (!game.final && game.streamUrl) tools.append(watchButton(game));
+    if (game.live) tools.append(pinButton(game));
     c.append(tools);
   }
   return c;
@@ -269,6 +275,57 @@ function leaderBox(t: Team, list: Leader[]) {
   return box;
 }
 
+function detailStreamSection(game: Game) {
+  const section = el("div", "detail-stream");
+  const input = el("input", "detail-stream-input");
+  input.type = "url";
+  input.placeholder = "Attach authorized HLS (.m3u8) or media URL…";
+  input.value = game.streamUrl ?? "";
+
+  const save = el("button", "btn-secondary", "Save URL");
+  save.type = "button";
+
+  const status = el("p", "detail-stream-error error");
+  status.hidden = true;
+
+  const persist = async (andWatch: boolean) => {
+    const url = input.value.trim();
+    status.hidden = true;
+    save.disabled = true;
+    try {
+      await NBA.setGameStream(gameKey(game), url);
+      game.streamUrl = url || undefined;
+      for (const g of latestGames) {
+        if (gameKey(g) === gameKey(game)) g.streamUrl = game.streamUrl;
+      }
+      if (andWatch && url) {
+        await NBA.watch(game);
+        closeDetail();
+      } else {
+        await refresh(true);
+      }
+    } catch (err) {
+      status.textContent = err instanceof Error ? err.message : String(err);
+      status.hidden = false;
+    } finally {
+      save.disabled = false;
+    }
+  };
+
+  save.onclick = () => void persist(false);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void persist(Boolean(input.value.trim()));
+    }
+  });
+
+  const row = el("div", "detail-stream-row");
+  row.append(input, save);
+  section.append(row, status);
+  return section;
+}
+
 function renderDetail(d: GameDetail, game: Game) {
   const root = el("div", "detail-content");
   if (d.away.color) root.style.setProperty("--away-color", d.away.color);
@@ -285,13 +342,13 @@ function renderDetail(d: GameDetail, game: Game) {
   }
   if (d.start) meta.append(el("span", "dwhen", gameDate(d.start)));
   if (d.venue) meta.append(el("span", "dvenue", d.venue));
-  // The list refreshes on its own, so the stream may have changed since opening.
-  const current = latestGames.find((g) => g.id === game.id) ?? game;
-  if (d.live && current.path) {
+
+  const current = latestGames.find((g) => gameKey(g) === gameKey(game)) ?? game;
+  if (!d.final && current.streamUrl) {
     const watch = el("button", "dwatch", "Watch stream");
     watch.type = "button";
     watch.onclick = () => {
-      NBA.watch(latestGames.find((g) => g.id === game.id) ?? current);
+      void watchGame(latestGames.find((g) => gameKey(g) === gameKey(game)) ?? current);
       closeDetail();
     };
     meta.append(watch);
@@ -301,6 +358,10 @@ function renderDetail(d: GameDetail, game: Game) {
   head.append(meta, detailSide(d.away, "away"), detailSide(d.home, "home"));
   if (d.round) root.append(el("p", "detail-round game-round muted", d.round));
   root.append(head);
+
+  if (!d.final) {
+    root.append(el("h4", "", "Stream URL"), detailStreamSection(current));
+  }
 
   if (d.periods.length) root.append(lineScore(d));
 
@@ -330,11 +391,21 @@ function renderDetail(d: GameDetail, game: Game) {
   const scroller = $<HTMLElement>(".detail");
   const scrollTop = scroller.scrollTop;
   const focused = document.activeElement;
+  const editingStream = focused instanceof HTMLInputElement && focused.classList.contains("detail-stream-input");
+  const draftStream = editingStream ? focused.value : null;
   const focusClass =
     focused instanceof HTMLElement && detailBody.contains(focused) ? focused.className : "";
   detailBody.replaceChildren(root);
   scroller.scrollTop = scrollTop;
-  if (focusClass) root.querySelector<HTMLElement>("." + focusClass.split(/\s+/).join("."))?.focus();
+  if (draftStream !== null) {
+    const restored = root.querySelector<HTMLInputElement>(".detail-stream-input");
+    if (restored) {
+      restored.value = draftStream;
+      restored.focus();
+    }
+  } else if (focusClass) {
+    root.querySelector<HTMLElement>("." + focusClass.split(/\s+/).join("."))?.focus();
+  }
   detailLive = d.live;
   scheduleDetailPoll();
 }
@@ -344,7 +415,7 @@ let detailTimer: number | undefined;
 let detailGame: Game | null = null;
 let detailLive = false;
 let latestGames: Game[] = [];
-let pinnedPath = "";
+let pinnedID = "";
 let pinRevision = 0;
 let pinBusy = false;
 const DETAIL_POLL_MS = 15_000;
@@ -370,7 +441,6 @@ function scheduleDetailPoll() {
       if (request !== detailRequest) return;
       renderDetail(d, game);
     } catch {
-      // Keep the last good details, say they may be stale, and try again.
       if (request !== detailRequest) return;
       if (!detailBody.querySelector(".detail-stale")) {
         detailBody
@@ -422,6 +492,83 @@ detailOverlay.addEventListener("cancel", (e) => {
   closeDetail();
 });
 
+// ---- Open Stream & P2P Settings dialog ----
+
+const openStreamBtn = $<HTMLButtonElement>("#open-stream");
+const streamDialog = $<HTMLDialogElement>("#stream-dialog");
+const streamCloseBtn = $<HTMLButtonElement>("#stream-close");
+const streamForm = $<HTMLFormElement>("#stream-form");
+const streamUrlInput = $<HTMLInputElement>("#stream-url");
+const streamTitleInput = $<HTMLInputElement>("#stream-title");
+const p2pEnabledInput = $<HTMLInputElement>("#p2p-enabled");
+const p2pTrackersInput = $<HTMLTextAreaElement>("#p2p-trackers");
+const saveP2PBtn = $<HTMLButtonElement>("#save-p2p");
+const streamErrorEl = $<HTMLParagraphElement>("#stream-error");
+
+function parseTrackersText(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+async function openStreamDialog() {
+  streamErrorEl.hidden = true;
+  try {
+    const settings = await NBA.settings();
+    p2pEnabledInput.checked = settings.p2p?.enabled ?? true;
+    p2pTrackersInput.value = (settings.p2p?.trackers ?? []).join("\n");
+  } catch {}
+  if (!streamDialog.open) streamDialog.showModal();
+  document.body.classList.add("detail-open");
+  streamUrlInput.focus();
+}
+
+function closeStreamDialog() {
+  streamDialog.close();
+  document.body.classList.remove("detail-open");
+}
+
+openStreamBtn.addEventListener("click", () => void openStreamDialog());
+streamCloseBtn.addEventListener("click", closeStreamDialog);
+streamDialog.addEventListener("click", (e) => {
+  if (e.target === streamDialog) closeStreamDialog();
+});
+streamDialog.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  closeStreamDialog();
+});
+
+saveP2PBtn.addEventListener("click", async () => {
+  streamErrorEl.hidden = true;
+  try {
+    await NBA.setP2PSettings({
+      enabled: p2pEnabledInput.checked,
+      trackers: parseTrackersText(p2pTrackersInput.value),
+    });
+    closeStreamDialog();
+  } catch (err) {
+    streamErrorEl.textContent = err instanceof Error ? err.message : String(err);
+    streamErrorEl.hidden = false;
+  }
+});
+
+streamForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  streamErrorEl.hidden = true;
+  try {
+    await NBA.setP2PSettings({
+      enabled: p2pEnabledInput.checked,
+      trackers: parseTrackersText(p2pTrackersInput.value),
+    });
+    await NBA.openStream(streamTitleInput.value.trim(), streamUrlInput.value.trim());
+    closeStreamDialog();
+  } catch (err) {
+    streamErrorEl.textContent = err instanceof Error ? err.message : String(err);
+    streamErrorEl.hidden = false;
+  }
+});
+
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
 function scheduleRow(game: ScheduledGame) {
@@ -462,8 +609,6 @@ async function loadScheduleOnce() {
   try {
     games = await NBA.schedule();
   } catch (err) {
-    // Keep the last good schedule on screen; a failed background poll must
-    // not replace it with an error.
     if (!scheduleShown) {
       days.replaceChildren(el("p", "error", `Couldn't load the schedule: ${err instanceof Error ? err.message : err}`));
     }
@@ -490,31 +635,12 @@ async function loadScheduleOnce() {
 
 const refreshBtn = $<HTMLButtonElement>("#refresh");
 const refreshTooltip = $<HTMLSpanElement>("#refresh-tooltip");
-const sourceSelect = $<HTMLSelectElement>("#source-select");
-const sourceStatus = $("#source-status");
-const sourceMessage = $("#source-message");
-const verifyBtn = $<HTMLButtonElement>("#verify-source");
 
 let lastRefreshed: Date | null = null;
 let loadingRefreshes = 0;
 let gamesLoading = false;
 let gamesRequest = 0;
 let refreshFailures = 0;
-let sourceRevision = 0;
-let verificationSite = "";
-let sourceNeedsVerification = false;
-
-function showSourceStatus(site: string, error: string, verification: boolean) {
-  sourceStatus.hidden = !error;
-  sourceMessage.textContent = error
-    ? `${verification ? `${new URL(site).host}: complete browser verification to load streams` : error}. Scores and schedules are from ESPN.`
-    : "";
-  sourceMessage.title = error;
-  verificationSite = error ? site : "";
-  sourceNeedsVerification = verification;
-  verifyBtn.hidden = !error;
-  if (!verifyBtn.disabled) verifyBtn.textContent = verification ? "Verify source" : "Reconnect source";
-}
 
 function updateRefreshTooltip() {
   if (gamesLoading || loadingRefreshes > 0) {
@@ -549,36 +675,21 @@ function setBusy(busy: boolean) {
 async function refresh(force = false) {
   if (gamesLoading && !force) return;
   const request = ++gamesRequest;
-  const revision = sourceRevision;
   const pinRev = pinRevision;
   gamesLoading = true;
   setBusy(true);
   try {
-    // Cards are today's games: live ones, those still to come, and the ones
-    // that ended. The site also lists tomorrow's, which the schedule below
-    // shows instead.
     const today = dayKey(new Date());
     const result = await NBA.games();
-    if (request !== gamesRequest || revision !== sourceRevision) return;
-    if (pinRev === pinRevision) pinnedPath = result.pinned?.path ?? "";
-    activeSite = result.site;
-    if (!result.sourceError) {
-      // A source check that ran before the browser was restored is stale.
-      currentSources = currentSources.map((s) =>
-        s.site === result.site && s.needsVerification
-          ? { ...s, available: true, needsVerification: false, latency: undefined }
-          : s,
-      );
+    if (request !== gamesRequest) return;
+    if (pinRev === pinRevision) {
+      pinnedID = result.pinned ? gameKey(result.pinned) : "";
     }
-    renderSourceOptions(currentSources, activeSite);
-    showSourceStatus(result.site, result.sourceError, result.needsVerification);
     const games = result.games.filter(
       (g) => g.live || dayKey(new Date(g.start * 1000)) === today,
     );
     latestGames = result.games;
     $("#error").hidden = true;
-    // The games still going, and still to come, stay apart from the ones
-    // that are over, which are only there for their box score.
     const list = $("#games");
     const ongoing = games.filter((g) => !g.final);
     const finished = games.filter((g) => g.final);
@@ -587,16 +698,14 @@ async function refresh(force = false) {
       gameGroup("Final", finished),
     ].filter((g): g is HTMLElement => g !== null);
     list.replaceChildren(...groups);
-    // With nothing to watch, the schedule moves up.
     list.hidden = !games.length;
     lastRefreshed = new Date();
-    refreshFailures = result.sourceError ? refreshFailures + 1 : 0;
+    refreshFailures = 0;
   } catch (err) {
-    if (request !== gamesRequest || revision !== sourceRevision) return;
+    if (request !== gamesRequest) return;
     refreshFailures++;
     const message = err instanceof Error ? err.message : String(err);
-    showSourceStatus(activeSite, message, message.includes("requires browser verification"));
-    $("#error").textContent = `Couldn't load games: ${message}. Check or switch the source.`;
+    $("#error").textContent = `Couldn't load games from ESPN: ${message}`;
     $("#error").hidden = false;
   } finally {
     if (request === gamesRequest) gamesLoading = false;
@@ -604,184 +713,12 @@ async function refresh(force = false) {
   }
 }
 
-interface SourceItem {
-  site: string;
-  host: string;
-  latency?: number;
-  available?: boolean;
-  needsVerification?: boolean;
-  error?: string;
-}
-
-const DEFAULT_SOURCES: SourceItem[] = [
-  { site: "https://v2.streameast.ga", host: "v2.streameast.ga" },
-  { site: "https://v2.streameast.ch", host: "v2.streameast.ch" },
-  { site: "https://v2.thestreameast.fun", host: "v2.thestreameast.fun" },
-];
-
-let activeSite = "https://v2.streameast.ga";
-let currentSources: SourceItem[] = [...DEFAULT_SOURCES];
-
-function sourceLabel(s: SourceItem): string {
-  if (s.needsVerification) return `${s.host} · verification required`;
-  if (s.available === false) return `${s.host} · unavailable`;
-  if (s.latency !== undefined) {
-    return `${s.host} · ${s.latency} ms`;
-  }
-  return s.host;
-}
-
-function renderSourceOptions(sources: SourceItem[], currentSite: string) {
-  if (!sources.some((s) => s.site === currentSite)) {
-    sources = [...sources, { site: currentSite, host: new URL(currentSite).host }];
-  }
-  const existingOptions = Array.from(sourceSelect.options);
-  const sameKeys =
-    existingOptions.length === sources.length &&
-    existingOptions.every((opt, i) => sources[i] && opt.value === sources[i]!.site);
-
-  if (sameKeys) {
-    sources.forEach((s, i) => {
-      const opt = existingOptions[i];
-      if (opt) opt.textContent = sourceLabel(s);
-    });
-  } else {
-    sourceSelect.innerHTML = "";
-    for (const s of sources) {
-      const opt = document.createElement("option");
-      opt.value = s.site;
-      opt.textContent = sourceLabel(s);
-      sourceSelect.appendChild(opt);
-    }
-  }
-
-  for (const opt of Array.from(sourceSelect.options)) {
-    try {
-      if (opt.value === currentSite || new URL(opt.value).host === new URL(currentSite).host) {
-        opt.selected = true;
-        break;
-      }
-    } catch {
-      if (opt.value === currentSite) {
-        opt.selected = true;
-        break;
-      }
-    }
-  }
-}
-
-let testingSources = false;
-async function updateSources() {
-  if (testingSources) return;
-  testingSources = true;
-  setBusy(true);
-  try {
-    const domains = await NBA.domains();
-    if (domains) {
-      const merged: SourceItem[] = DEFAULT_SOURCES.map((def) => {
-        const live = domains.find((d) => d.site === def.site || d.host === def.host);
-        if (live) {
-          return {
-            site: live.site,
-            host: live.host,
-            latency: live.latency,
-            available: live.available,
-            needsVerification: live.needsVerification,
-            error: live.error,
-          };
-        }
-        return { ...def, available: false };
-      });
-
-      for (const d of domains) {
-        if (!merged.some((m) => m.site === d.site || m.host === d.host)) {
-          merged.push({
-            site: d.site,
-            host: d.host,
-            latency: d.latency,
-            available: d.available,
-            needsVerification: d.needsVerification,
-            error: d.error,
-          });
-        }
-      }
-
-      currentSources = merged;
-      renderSourceOptions(currentSources, activeSite);
-    }
-  } catch {
-    // ignore
-  } finally {
-    testingSources = false;
-    setBusy(false);
-  }
-}
-
-async function useSite(site: string) {
-  sourceRevision++;
-  sourceSelect.disabled = true;
-  setBusy(true);
-  try {
-    const s = await NBA.setSite(site);
-    activeSite = s.site;
-    $("#error").hidden = true;
-    renderSourceOptions(currentSources, activeSite);
-    await refresh(true);
-    return true;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const source = currentSources.find((s) => s.site === site);
-    const verification = source?.needsVerification || message.includes("requires browser verification");
-    showSourceStatus(site, message, verification);
-    $("#error").textContent = `Couldn't switch to ${new URL(site).host}: ${message}`;
-    $("#error").hidden = false;
-    return false;
-  } finally {
-    sourceSelect.disabled = false;
-    setBusy(false);
-  }
-}
-
-verifyBtn.addEventListener("click", async () => {
-  if (!verificationSite || verifyBtn.disabled) return;
-  sourceRevision++;
-  verifyBtn.disabled = true;
-  verifyBtn.textContent = "Complete verification…";
-  sourceSelect.disabled = true;
-  setBusy(true);
-  try {
-    const settings = await NBA.verifySource(verificationSite);
-    activeSite = settings.site;
-    $("#error").hidden = true;
-    renderSourceOptions(currentSources, activeSite);
-    await refresh(true);
-    await updateSources();
-  } catch (err) {
-    $("#error").textContent = err instanceof Error ? err.message : String(err);
-    $("#error").hidden = false;
-  } finally {
-    verifyBtn.disabled = false;
-    verifyBtn.textContent = sourceNeedsVerification ? "Verify source" : "Reconnect source";
-    sourceSelect.disabled = false;
-    setBusy(false);
-  }
-});
-
-sourceSelect.addEventListener("change", async () => {
-  const selected = sourceSelect.value;
-  if (!selected || selected === activeSite) return;
-  const ok = await useSite(selected);
-  if (!ok) {
-    renderSourceOptions(currentSources, activeSite);
-  }
-});
-
 async function triggerRefresh() {
-  await Promise.allSettled([refresh(), updateSources()]);
+  await Promise.allSettled([refresh(true), loadSchedule()]);
 }
 
 refreshBtn.addEventListener("click", () => {
-  triggerRefresh();
+  void triggerRefresh();
 });
 
 refreshBtn.addEventListener("mouseenter", updateRefreshTooltip);
@@ -789,31 +726,13 @@ refreshBtn.addEventListener("mouseenter", updateRefreshTooltip);
 document.addEventListener("keydown", (e) => {
   if (e.metaKey && e.key === "r") {
     e.preventDefault();
-    triggerRefresh();
+    void triggerRefresh();
   }
 });
 
-async function initSources() {
-  try {
-    const settings = await NBA.settings();
-    if (settings) {
-      if (settings.site && !settings.site.includes("streamseaste")) {
-        activeSite = settings.site;
-      }
-      pinnedPath = settings.pinned?.path ?? "";
-    }
-  } catch {}
-  renderSourceOptions(currentSources, activeSite);
-}
+void loadSchedule();
+void refresh();
 
-loadSchedule();
-initSources().then(() => triggerRefresh());
-
-// Scores and live states change: keep them fresh while the window is open,
-// including in the background. The schedule is cached for 10 minutes in Go,
-// and rolls over at midnight.
-// The window runs unthrottled in the background (see main.go); this poll and
-// the refresh spinner are the only timer and animation in the page.
 const POLL_MS = 60_000;
 const VISIBLE_MIN_GAP_MS = 15_000;
 const MAX_BACKOFF_FACTOR = 16;
@@ -821,22 +740,19 @@ let lastPoll = 0;
 
 function poll() {
   lastPoll = Date.now();
-  refresh();
-  loadSchedule();
+  void refresh();
+  void loadSchedule();
 }
 
 setInterval(() => {
-  // After consecutive failures wait 2, 4, 8, then 16 minutes between tries.
   const factor = Math.min(2 ** refreshFailures, MAX_BACKOFF_FACTOR);
   if (refreshFailures > 0 && Date.now() - lastPoll < factor * POLL_MS - 1000) return;
   poll();
 }, POLL_MS);
 
-// Show what changed while the page was hidden or minimized as soon as it is
-// visible again, instead of waiting for the next minute, unless a fetch just ran.
-window.addEventListener("focus", syncPin);
+window.addEventListener("focus", () => void syncPin());
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) syncPin();
+  if (!document.hidden) void syncPin();
   if (document.hidden || Date.now() - lastPoll < VISIBLE_MIN_GAP_MS) return;
   poll();
 });

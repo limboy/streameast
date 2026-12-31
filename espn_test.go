@@ -85,7 +85,7 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 	sixers := Team{Name: "Philadelphia 76ers", Short: "76ers", Score: "116"}
 	sixers.setLogos("")
 	site := Game{
-		ID: "site-game", Path: "/nba/chicago-bulls-vs-philadelphia-76ers/",
+		ID: "site-game", StreamURL: "https://cdn.example.com/live/bulls-76ers.m3u8",
 		Home: bulls, Away: sixers,
 		Start: 100, Live: true, Status: "4th",
 	}
@@ -133,7 +133,7 @@ func TestMergeEventsReversedTeams(t *testing.T) {
 					if g.Home != wantHome || g.Away != wantAway {
 						t.Errorf("merged teams = home:%+v away:%+v; want home:%+v away:%+v", g.Home, g.Away, wantHome, wantAway)
 					}
-					if g.ID != site.ID || g.Path != site.Path || g.Start != site.Start || g.ESPNID != e.ID {
+					if g.ID != site.ID || g.StreamURL != site.StreamURL || g.Start != site.Start || g.ESPNID != e.ID {
 						t.Errorf("stream identity changed: %+v", g)
 					}
 					if g.Title() != "Bulls @ 76ers" {
@@ -338,11 +338,11 @@ func TestLiveSummary(t *testing.T) {
 
 func TestMergeEvents(t *testing.T) {
 	site := Game{
-		ID:   "47990",
-		Path: "/nba/oklahoma-city-thunder-vs-cleveland-cavaliers-1/",
-		Home: Team{Name: "Cleveland Cavaliers", Short: "Cavaliers"},
-		Away: Team{Name: "Oklahoma City Thunder", Short: "Thunder"},
-		Live: true, Status: "4th",
+		ID:        "47990",
+		StreamURL: "https://cdn.example.com/live/okc-cle.m3u8",
+		Home:      Team{Name: "Cleveland Cavaliers", Short: "Cavaliers"},
+		Away:      Team{Name: "Oklahoma City Thunder", Short: "Thunder"},
+		Live:      true, Status: "4th",
 	}
 	games := mergeEvents([]espnEvent{finalEvent("401")}, []Game{site})
 	if len(games) != 1 {

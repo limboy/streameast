@@ -1,12 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,25 +18,42 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// defaultSite is where the app looks for streams until the user picks
-// another domain; the site moves between domains often.
-const defaultSite = "https://v2.streameast.ga"
-
 // Settings are the user's choices, kept in settings.json in the user data
 // directory.
 type Settings struct {
-	Site     string `json:"site"`               // an origin, e.g. "https://v2.streameast.ga"
-	Provider string `json:"provider,omitempty"` // provider ID: "streameast"
-	Server   int    `json:"server,omitempty"`   // the server last watched, 1 when 0
-	Pinned   *Game  `json:"pinned,omitempty"`   // game whose live score is in the menu bar
+	Streams map[string]string `json:"streams,omitempty"` // game ID -> user-supplied stream URL
+	P2P     P2PSettings       `json:"p2p"`               // optional P2P player settings
+	Pinned  *Game             `json:"pinned,omitempty"`  // game whose live score is in the menu bar
 }
 
-// NBA is the service the game list calls.
+// NBA is the service the frontend calls.
 type NBA struct {
 	mu       sync.Mutex
 	settings Settings
-	restored map[string]bool // sites tried in a hidden browser
-	wake     chan struct{}   // tells the menu bar loop to update now
+	provider StreamProvider
+	wake     chan struct{} // tells the menu bar loop to update now
+}
+
+func newNBA() *NBA {
+	n := &NBA{wake: make(chan struct{}, 1)}
+	n.provider = &CustomURLProvider{Lookup: n.streamConfig}
+	return n
+}
+
+func (n *NBA) streamProvider() StreamProvider {
+	if n.provider != nil {
+		return n.provider
+	}
+	return &CustomURLProvider{Lookup: n.streamConfig}
+}
+
+func (n *NBA) streamConfig() (map[string]string, P2PSettings) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return maps.Clone(n.settings.Streams), P2PSettings{
+		Enabled:  n.settings.P2P.Enabled,
+		Trackers: slices.Clone(n.settings.P2P.Trackers),
+	}
 }
 
 func settingsPath() string {
@@ -48,22 +65,25 @@ func settingsPath() string {
 }
 
 func loadSettings() Settings {
-	s := Settings{Site: defaultSite}
-	if data, err := os.ReadFile(settingsPath()); err == nil {
-		json.Unmarshal(data, &s)
+	s := Settings{
+		Streams: map[string]string{},
+		P2P:     P2PSettings{Enabled: true},
 	}
-	if s.Site == "" || strings.Contains(s.Site, "streamseaste") {
-		s.Site = defaultSite
+	if data, err := os.ReadFile(settingsPath()); err == nil {
+		_ = json.Unmarshal(data, &s)
+	}
+	if s.Streams == nil {
+		s.Streams = map[string]string{}
 	}
 	dropStalePin(&s, time.Now())
 	return s
 }
 
-// dropStalePin forgets a pinned game that cannot be shown any more: without a
-// stream, final, or started over 12 hours ago.
+// dropStalePin forgets a pinned game that cannot be shown any more: without an
+// identifier, final, or started over 12 hours ago.
 func dropStalePin(s *Settings, now time.Time) {
 	p := s.Pinned
-	if p != nil && (p.Path == "" || p.Final ||
+	if p != nil && (p.key() == "" || p.Final ||
 		(p.Start > 0 && now.Sub(time.Unix(p.Start, 0)) > 12*time.Hour)) {
 		s.Pinned = nil
 	}
@@ -74,26 +94,29 @@ func (n *NBA) save() {
 	if path == "" {
 		return
 	}
-	os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	data, _ := json.MarshalIndent(n.settings, "", "  ")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		log.Println("saving settings:", err)
 	}
 }
 
-func (n *NBA) site() string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.settings.Site
-}
-
-// Settings returns the current settings.
+// Settings returns a snapshot of the current settings.
 func (n *NBA) Settings() Settings {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	s := n.settings
-	if s.Pinned != nil {
-		g := *s.Pinned
+	s := Settings{
+		Streams: maps.Clone(n.settings.Streams),
+		P2P: P2PSettings{
+			Enabled:  n.settings.P2P.Enabled,
+			Trackers: slices.Clone(n.settings.P2P.Trackers),
+		},
+	}
+	if s.Streams == nil {
+		s.Streams = map[string]string{}
+	}
+	if n.settings.Pinned != nil {
+		g := *n.settings.Pinned
 		s.Pinned = &g
 	}
 	return s
@@ -122,13 +145,16 @@ func (n *NBA) signalPinned() {
 }
 
 // Pin puts game's live score in the menu bar, replacing any pinned game.
-// Clicking the menu bar score opens the game's player.
 func (n *NBA) Pin(game Game) (Settings, error) {
-	if !game.Live || game.Final || game.Path == "" {
-		return n.Settings(), errors.New("only live games with a stream can be pinned")
+	if !game.Live || game.Final || game.key() == "" {
+		return n.Settings(), errors.New("only live games can be pinned")
 	}
 	n.mu.Lock()
-	n.settings.Pinned = &game
+	if game.StreamURL == "" && n.settings.Streams != nil {
+		game.StreamURL = n.settings.Streams[game.key()]
+	}
+	g := game
+	n.settings.Pinned = &g
 	n.save()
 	n.mu.Unlock()
 	n.signalPinned()
@@ -150,231 +176,82 @@ func (n *NBA) Unpin() Settings {
 	return n.Settings()
 }
 
-// SetSite checks that site, a domain or URL such as "streameast.ga", lists
-// NBA games, and makes it the site the app uses.
-func (n *NBA) SetSite(ctx context.Context, site string) (Settings, error) {
-	u, err := sourceURL(site)
-	if err != nil {
-		return n.Settings(), err
+// SetGameStream attaches or clears a user-supplied stream URL for a game.
+func (n *NBA) SetGameStream(gameID, streamURL string) (Settings, error) {
+	gameID = strings.TrimSpace(gameID)
+	if gameID == "" {
+		return n.Settings(), errors.New("game ID is required")
 	}
-
-	p := findProvider(u.Host)
-	_, origin, err := p.FetchGames(ctx, u.Scheme+"://"+u.Host)
-	if err != nil {
-		// If preferred provider failed, try other providers in case it's a mirror of another site
-		for _, alt := range providers {
-			if alt.ID() == p.ID() {
-				continue
-			}
-			if _, o, e := alt.FetchGames(ctx, u.Scheme+"://"+u.Host); e == nil {
-				p = alt
-				origin = o
-				err = nil
-				break
-			}
+	streamURL = strings.TrimSpace(streamURL)
+	if streamURL != "" {
+		var err error
+		streamURL, err = validateStreamURL(streamURL)
+		if err != nil {
+			return n.Settings(), err
 		}
 	}
-	if err != nil {
-		return n.Settings(), err
-	}
-	return n.selectSource(origin, p.ID()), nil
-}
 
-func sourceURL(site string) (*url.URL, error) {
-	site = strings.TrimSpace(site)
-	if !strings.Contains(site, "://") {
-		site = "https://" + site
-	}
-	u, err := url.Parse(site)
-	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, errors.New("that doesn't look like a domain")
-	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
-}
-
-// shouldRestore reports whether to try the selected source in a hidden
-// browser: once per site per launch, as it takes a few seconds when the
-// browser isn't verified either.
-func (n *NBA) shouldRestore(site string) bool {
-	if hasSourceBrowser(site) {
-		return false
-	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.restored == nil {
-		n.restored = map[string]bool{}
+	if n.settings.Streams == nil {
+		n.settings.Streams = map[string]string{}
 	}
-	if n.restored[site] {
-		return false
-	}
-	n.restored[site] = true
-	return true
-}
-
-func (n *NBA) selectSource(origin, provider string) Settings {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.settings.Site = origin
-	n.settings.Provider = provider
-	n.save()
-	return n.settings
-}
-
-// VerifySource opens the source in the app's browser so the user can complete
-// its verification. Subsequent list requests use that same browser session.
-func (n *NBA) VerifySource(ctx context.Context, site string) (Settings, error) {
-	u, err := sourceURL(site)
-	if err != nil {
-		return n.Settings(), err
-	}
-	origin, err := verifySource(ctx, u.String())
-	if err != nil {
-		return n.Settings(), err
-	}
-	return n.selectSource(origin, findProvider(origin).ID()), nil
-}
-
-// Domain is the result of checking a streaming source.
-type Domain struct {
-	Site              string `json:"site"`     // the origin it ended at, e.g. "https://v2.streameast.ga"
-	Host              string `json:"host"`     // "v2.streameast.ga"
-	Provider          string `json:"provider"` // "StreamEast"
-	Latency           int    `json:"latency"`  // how long the NBA page took, in milliseconds
-	Games             int    `json:"games"`
-	Available         bool   `json:"available"`
-	NeedsVerification bool   `json:"needsVerification"`
-	Error             string `json:"error"`
-}
-
-// Domains checks the known domains, and the current one, at once, and lists
-// their availability, with working sources first.
-func (n *NBA) Domains(ctx context.Context) []Domain {
-	// Working domains answer in a few seconds; dead ones hang until this.
-	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
-	defer cancel()
-
-	candidates := []string{n.site()}
-	for _, p := range providers {
-		for _, host := range p.KnownSites() {
-			candidates = append(candidates, "https://"+host)
-		}
-	}
-	slices.Sort(candidates)
-	candidates = slices.Compact(candidates)
-
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		found = map[string]Domain{}
-	)
-	for _, site := range candidates {
-		site := site
-		wg.Go(func() {
-			start := time.Now()
-			p := findProvider(site)
-			games, origin, err := p.FetchGames(ctx, site)
-			if origin == "" || err != nil {
-				origin = site
-			}
-			d := Domain{
-				Site:              origin,
-				Provider:          p.Name(),
-				Latency:           int(time.Since(start).Milliseconds()),
-				Games:             len(games),
-				Available:         err == nil,
-				NeedsVerification: needsVerification(err),
-			}
-			if err != nil {
-				d.Error = err.Error()
-			}
-			if u, err := url.Parse(origin); err == nil {
-				d.Host = u.Host
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			// Domains that redirect to the same site count once, at their
-			// fastest.
-			if old, ok := found[origin]; !ok || (d.Available && !old.Available) || (d.Available == old.Available && d.Latency < old.Latency) {
-				found[origin] = d
-			}
-		})
-	}
-	wg.Wait()
-	domains := slices.Collect(maps.Values(found))
-	slices.SortFunc(domains, func(a, b Domain) int {
-		if a.Available != b.Available {
-			if a.Available {
-				return -1
-			}
-			return 1
-		}
-		return a.Latency - b.Latency
-	})
-	if domains == nil {
-		domains = []Domain{}
-	}
-	return domains
-}
-
-// GameList keeps scores available when the selected streaming source fails.
-type GameList struct {
-	Games             []Game `json:"games"`
-	Site              string `json:"site"`
-	SourceError       string `json:"sourceError"`
-	NeedsVerification bool   `json:"needsVerification"`
-	Pinned            *Game  `json:"pinned,omitempty"`
-}
-
-// Games lists today's NBA games from the site and ESPN independently, and
-// reports source failures separately so scores remain available.
-func (n *NBA) Games(ctx context.Context) (GameList, error) {
-	site := n.site()
-	p := findProvider(site)
-	var (
-		games               []Game
-		origin              string
-		sourceErr, scoreErr error
-		events              []espnEvent
-		wg                  sync.WaitGroup
-	)
-	wg.Go(func() {
-		sourceCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
-		defer cancel()
-		games, origin, sourceErr = p.FetchGames(sourceCtx, site)
-		if needsVerification(sourceErr) && n.shouldRestore(site) {
-			// The web view may still be verified from an earlier launch.
-			restoreCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if g, o, err := restoreSource(restoreCtx, site); err == nil {
-				games, origin, sourceErr = g, o, nil
-			}
-		}
-	})
-	wg.Go(func() { events, scoreErr = espnToday(ctx) })
-	wg.Wait()
-	result := GameList{Site: site, Games: []Game{}, Pinned: n.pinnedGame()}
-	if ctx.Err() != nil {
-		return result, ctx.Err()
-	}
-	if sourceErr != nil {
-		result.SourceError = sourceErr.Error()
-		result.NeedsVerification = needsVerification(sourceErr)
-		if scoreErr != nil {
-			return result, errors.Join(sourceErr, scoreErr)
-		}
+	if streamURL == "" {
+		delete(n.settings.Streams, gameID)
 	} else {
-		// A refresh started before a source change must not undo that change.
-		n.mu.Lock()
-		if n.settings.Site == site && origin != site {
-			n.settings.Site = origin
-			n.settings.Provider = p.ID()
-			n.save()
-		}
-		n.mu.Unlock()
-		result.Site = origin
+		n.settings.Streams[gameID] = streamURL
 	}
-	if merged := mergeEvents(events, games); merged != nil {
-		result.Games = merged
+	pinnedChanged := false
+	if n.settings.Pinned != nil && (n.settings.Pinned.key() == gameID || n.settings.Pinned.ID == gameID) {
+		n.settings.Pinned.StreamURL = streamURL
+		pinnedChanged = true
+	}
+	n.save()
+	n.mu.Unlock()
+	if pinnedChanged {
+		n.signalPinned()
+	}
+	return n.Settings(), nil
+}
+
+// SetP2PSettings saves optional P2P playback preferences for the player.
+func (n *NBA) SetP2PSettings(cfg P2PSettings) (Settings, error) {
+	trackers, err := validateTrackers(cfg.Trackers)
+	if err != nil {
+		return n.Settings(), err
+	}
+	n.mu.Lock()
+	n.settings.P2P = P2PSettings{
+		Enabled:  cfg.Enabled,
+		Trackers: trackers,
+	}
+	n.save()
+	n.mu.Unlock()
+	return n.Settings(), nil
+}
+
+// GameList holds today's ESPN games and the currently pinned menu bar game.
+type GameList struct {
+	Games  []Game `json:"games"`
+	Pinned *Game  `json:"pinned,omitempty"`
+}
+
+// Games lists today's NBA games from ESPN and enriches them with any
+// user-configured stream URLs from the active StreamProvider.
+func (n *NBA) Games(ctx context.Context) (GameList, error) {
+	events, err := espnToday(ctx)
+	result := GameList{Games: []Game{}, Pinned: n.pinnedGame()}
+	if err != nil {
+		return result, err
+	}
+	games := mergeEvents(events, nil)
+	provider := n.streamProvider()
+	for i := range games {
+		if src, ok := provider.Resolve(ctx, games[i]); ok {
+			games[i].StreamURL = src.URL
+		}
+	}
+	if games != nil {
+		result.Games = games
 	}
 	return result, nil
 }
@@ -388,25 +265,32 @@ func (n *NBA) Schedule(ctx context.Context) ([]ScheduledGame, error) {
 	return games, err
 }
 
-// Watch opens the game in a player window, or brings its window forward
-// when it is already open.
-func (n *NBA) Watch(game Game) {
-	if game.Path == "" || game.Final {
-		return
+// Watch opens the resolved stream for game in the built-in player window.
+func (n *NBA) Watch(ctx context.Context, game Game) error {
+	src, ok := n.streamProvider().Resolve(ctx, game)
+	if !ok {
+		return errors.New("no stream URL configured for this game")
 	}
-	s := n.Settings()
-	openPlayer(s.Site, game, max(s.Server, 1), n.setServer)
+	openStreamPlayer(game.key(), *src)
+	return nil
 }
 
-// setServer remembers the server the user picked, which the next game
-// opens on: some servers are down more often than others.
-func (n *NBA) setServer(server int) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.settings.Server != server {
-		n.settings.Server = server
-		n.save()
+// OpenStream opens any validated user-supplied stream URL in the built-in player window.
+func (n *NBA) OpenStream(title, streamURL string) error {
+	normalized, err := validateStreamURL(streamURL)
+	if err != nil {
+		return err
 	}
+	_, p2p := n.streamConfig()
+	src := StreamSource{
+		URL:      normalized,
+		Title:    cmp.Or(strings.TrimSpace(title), "Stream Player"),
+		Type:     detectStreamType(normalized),
+		P2P:      p2p.Enabled,
+		Trackers: p2p.Trackers,
+	}
+	openStreamPlayer(normalized, src)
+	return nil
 }
 
 // mainWindow is the game list's window, nil until it opens. Only the main
@@ -461,7 +345,7 @@ func appMenu() *mygo.Menu {
 
 func main() {
 	configureUpdates()
-	nba := &NBA{wake: make(chan struct{}, 1)}
+	nba := newNBA()
 	mygo.Bind(nba)
 	mygo.App.SetMenu(appMenu())
 	if runtime.GOOS == "darwin" {

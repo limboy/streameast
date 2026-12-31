@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stream Player</title>
+    <link rel="stylesheet" href="./src/player.css" />
+  </head>
+  <body>
+    <header id="player-bar" class="player-bar">
+      <span id="player-title" class="player-title">Stream Player</span>
+      <div class="player-controls">
+        <span id="player-stats" class="player-stats" title="Playback mode and transfer statistics"></span>
+        <button id="toggle-p2p" class="bar-btn" type="button" title="Toggle P2P segment sharing">P2P</button>
+        <button id="edit-url" class="bar-btn" type="button" title="Change stream URL">URL</button>
+        <button id="reload-stream" class="bar-btn icon-btn" type="button" aria-label="Reload stream" title="Reload stream">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
+            <path d="M13.5 2.5v3h-3"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <video id="video" controls autoplay playsinline></video>
+      <div id="overlay" class="overlay" hidden>
+        <b id="overlay-title"></b>
+        <span id="overlay-detail"></span>
+        <div class="overlay-actions">
+          <button id="overlay-retry" type="button">Retry</button>
+          <button id="overlay-edit" type="button">Change URL</button>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="url-dialog" class="url-dialog" aria-label="Stream URL">
+      <form id="url-form" method="dialog">
+        <h3>Stream URL</h3>
+        <input id="url-input" type="url" required placeholder="https://example.com/live/stream.m3u8" />
+        <div class="dialog-actions">
+          <button id="url-cancel" type="button">Cancel</button>
+          <button type="submit" class="primary">Play</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./src/player.ts"></script>
+  </body>
+</html>

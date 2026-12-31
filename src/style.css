@@ -65,11 +65,10 @@ body {
   gap: 8px;
 }
 
-.source-select {
+.titlebar-action {
   --app-region: no-drag;
   height: 28px;
-  max-width: 360px;
-  padding: 0 26px 0 10px;
+  padding: 0 10px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -79,23 +78,15 @@ body {
   border-radius: 7px;
   outline: none;
   cursor: pointer;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='none' stroke='%23888888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
 }
 
-.source-select:hover {
+.titlebar-action:hover {
   background-color: var(--card-hover);
   border-color: var(--line-hover);
 }
 
-.source-select:focus-visible {
+.titlebar-action:focus-visible {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
@@ -175,49 +166,6 @@ button {
 
 .busy {
   opacity: 0.5;
-}
-
-.source-status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 0 0 24px;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.source-status[hidden] {
-  display: none;
-}
-
-.source-status > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.source-status button {
-  flex-shrink: 0;
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-  cursor: pointer;
-}
-
-.source-status button:disabled {
-  cursor: wait;
-}
-
-.game-main:disabled {
-  cursor: default;
 }
 
 .stream-status {
@@ -306,7 +254,7 @@ button {
   gap: 2px;
 }
 
-.game-details,
+.game-watch,
 .game-pin {
   display: grid;
   place-items: center;
@@ -321,10 +269,14 @@ button {
   transition: color 0.15s, background 0.15s;
 }
 
-.game-details:hover,
+.game-watch:hover,
 .game-pin:hover {
   color: var(--fg);
   background: var(--bg);
+}
+
+.game-watch {
+  color: var(--accent);
 }
 
 .game-pin.on,
@@ -332,12 +284,12 @@ button {
   color: var(--accent);
 }
 
-.game-details:focus-visible,
+.game-watch:focus-visible,
 .game-pin:focus-visible {
   outline: 2px solid var(--accent);
 }
 
-.game-details svg,
+.game-watch svg,
 .game-pin svg {
   width: 14px;
   height: 14px;
@@ -370,13 +322,6 @@ button {
 
 .pill.final {
   background: var(--muted);
-}
-
-.pill.pro {
-  margin-right: 4px;
-  color: var(--muted);
-  background: none;
-  box-shadow: inset 0 0 0 1px var(--line-hover);
 }
 
 .live .status {
@@ -998,5 +943,101 @@ body.detail-open {
 
 .detail-stale {
   margin: 0 0 10px;
+  font-size: 12px;
+}
+
+.stream-modal {
+  width: min(480px, 100%);
+}
+
+.stream-modal h3 {
+  margin: 0 0 16px;
+  font-size: 16px;
+}
+
+.stream-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.field input,
+.field textarea,
+.detail-stream-input {
+  width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+}
+
+.field input:focus,
+.field textarea:focus,
+.detail-stream-input:focus {
+  border-color: var(--accent);
+}
+
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.stream-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.stream-actions .dwatch {
+  margin-top: 0;
+}
+
+.btn-secondary {
+  height: 33px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn-secondary:hover {
+  border-color: var(--line-hover);
+  background: var(--card-hover);
+}
+
+.detail-stream-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.detail-stream-row .detail-stream-input {
+  flex: 1;
+}
+
+.detail-stream-error {
+  margin: 6px 0 0;
   font-size: 12px;
 }

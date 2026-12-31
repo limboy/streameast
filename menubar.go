@@ -31,9 +31,9 @@ const pinnedMaxMisses = 15
 // thread and waits for it, so that is safe.
 func (n *NBA) runMenuBar() {
 	var (
-		tray     *mygo.Tray
-		trayPath string
-		misses   int
+		tray    *mygo.Tray
+		trayKey string
+		misses  int
 	)
 	destroy := func() {
 		if tray != nil {
@@ -41,7 +41,7 @@ func (n *NBA) runMenuBar() {
 			tray = nil
 		}
 		// Forget the attempt, failed or not, so pinning again retries.
-		trayPath = ""
+		trayKey = ""
 	}
 	ticker := time.NewTicker(pinnedPollEvery)
 	defer ticker.Stop()
@@ -51,13 +51,13 @@ func (n *NBA) runMenuBar() {
 			destroy()
 			misses = 0
 		} else {
-			if trayPath != game.Path {
+			if trayKey != game.key() {
 				destroy()
 				misses = 0
 				tray = n.newPinnedTray(*game)
 				// Remember the attempt too: a failed tray (such as Linux
 				// without AppIndicator) is not retried every few seconds.
-				trayPath = game.Path
+				trayKey = game.key()
 			} else if tray != nil {
 				updatePinnedTray(tray, *game)
 			}
@@ -132,7 +132,7 @@ func pinnedFromEvents(events []espnEvent, game Game) (Game, bool) {
 func (n *NBA) unpinGame(game Game) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.settings.Pinned == nil || n.settings.Pinned.Path != game.Path {
+	if n.settings.Pinned == nil || n.settings.Pinned.key() != game.key() {
 		return false
 	}
 	n.settings.Pinned = nil
@@ -146,8 +146,11 @@ func (n *NBA) unpinGame(game Game) bool {
 func (n *NBA) updatePinnedLive(game Game) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.settings.Pinned == nil || n.settings.Pinned.Path != game.Path {
+	if n.settings.Pinned == nil || n.settings.Pinned.key() != game.key() {
 		return false
+	}
+	if game.StreamURL == "" && n.settings.Streams != nil {
+		game.StreamURL = n.settings.Streams[game.key()]
 	}
 	g := game
 	n.settings.Pinned = &g
@@ -155,7 +158,8 @@ func (n *NBA) updatePinnedLive(game Game) bool {
 }
 
 // newPinnedTray makes the menu bar item showing game's score. Clicking it
-// opens the game's player directly.
+// opens the game's player if a stream URL is configured, or brings the main
+// window forward.
 func (n *NBA) newPinnedTray(game Game) *mygo.Tray {
 	opts := mygo.TrayOptions{
 		ID:             "pinned-score",
@@ -165,7 +169,7 @@ func (n *NBA) newPinnedTray(game Game) *mygo.Tray {
 		ToolTip:        menuBarToolTip(game),
 	}
 	if runtime.GOOS == "linux" {
-		// AppIndicator only shows menus; its items open the player instead.
+		// AppIndicator only shows menus; its items open the player or main window.
 		opts.Menu = n.pinnedMenu()
 	}
 	tray, err := mygo.NewTray(opts)
@@ -187,13 +191,20 @@ func (n *NBA) newPinnedTray(game Game) *mygo.Tray {
 }
 
 func (n *NBA) pinnedMenu() *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "Watch Game", Click: func(*mygo.MenuItem, *mygo.Window) { n.openPinnedGame() }},
-		{Label: "Show Main Window", Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() }},
-		{Label: "Unpin from Menu Bar", Click: func(*mygo.MenuItem, *mygo.Window) { n.Unpin() }},
+	items := []*mygo.MenuItem{}
+	if game := n.pinnedGame(); game != nil && game.StreamURL != "" {
+		items = append(items, &mygo.MenuItem{
+			Label: "Watch Stream",
+			Click: func(*mygo.MenuItem, *mygo.Window) { n.openPinnedGame() },
+		})
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: "Show Main Window", Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() }},
+		&mygo.MenuItem{Label: "Unpin from Menu Bar", Click: func(*mygo.MenuItem, *mygo.Window) { n.Unpin() }},
 		mygo.Separator(),
-		{Role: mygo.RoleQuit},
-	})
+		&mygo.MenuItem{Role: mygo.RoleQuit},
+	)
+	return mygo.NewMenu(items)
 }
 
 func updatePinnedTray(tray *mygo.Tray, game Game) {
@@ -201,13 +212,18 @@ func updatePinnedTray(tray *mygo.Tray, game Game) {
 	tray.SetToolTip(menuBarToolTip(game))
 }
 
-// openPinnedGame opens the player of the pinned game, or brings it forward.
+// openPinnedGame opens the player when the pinned game has a stream URL,
+// otherwise brings the main window forward.
 func (n *NBA) openPinnedGame() {
 	game := n.pinnedGame()
-	if game == nil || game.Final || game.Path == "" {
+	if game == nil {
+		showMainWindow()
 		return
 	}
-	n.Watch(*game)
+	if !game.Final && n.Watch(context.Background(), *game) == nil {
+		return
+	}
+	showMainWindow()
 }
 
 // menuBarTitle is the compact score shown next to the menu bar icon, such as
@@ -220,7 +236,11 @@ func menuBarTitle(game Game) string {
 
 func menuBarToolTip(game Game) string {
 	status := cmp.Or(game.Status, "Live")
-	return fmt.Sprintf("%s @ %s · %s — click to watch", game.Away.Name, game.Home.Name, status)
+	action := "click to open"
+	if game.StreamURL != "" {
+		action = "click to watch"
+	}
+	return fmt.Sprintf("%s @ %s · %s — %s", game.Away.Name, game.Home.Name, status, action)
 }
 
 // teamCode is the team's short code for the menu bar, such as "NY" or "PHI".

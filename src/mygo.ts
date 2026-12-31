@@ -16,29 +16,13 @@ export interface DetailStat {
   awayValue: number;
 }
 
-/** Domain is the result of checking a streaming source. */
-export interface Domain {
-  /** the origin it ended at, e.g. "https://v2.streameast.ga" */
-  site: string;
-  /** "v2.streameast.ga" */
-  host: string;
-  /** "StreamEast" */
-  provider: string;
-  /** how long the NBA page took, in milliseconds */
-  latency: number;
-  games: number;
-  available: boolean;
-  needsVerification: boolean;
-  error: string;
-}
-
-/** Game is an NBA game listed by the site. */
+/** Game is an NBA game from ESPN, optionally paired with a user-supplied stream URL. */
 export interface Game {
   id: string;
-  /** ESPN's event ID, for the game's details, or "" */
+  /** ESPN's event ID, for game details */
   espnId: string;
-  /** the game's page, "/nba/…/" */
-  path: string;
+  /** user-supplied stream URL for this game */
+  streamUrl?: string;
   home: Team;
   away: Team;
   /** Unix seconds */
@@ -47,12 +31,10 @@ export interface Game {
   live: boolean;
   /** the game ended */
   final: boolean;
-  /** the period of a live game, "4th", "Halftime", or "Final" */
+  /** "4th", "Halftime", or "Final" */
   status: string;
   /** e.g. "East Semifinals - Game 2" */
   round?: string;
-  /** the site streams it to its Pro members only */
-  pro?: boolean;
 }
 
 /**
@@ -88,12 +70,9 @@ export interface GameDetail {
   awayLeaders: Leader[];
 }
 
-/** GameList keeps scores available when the selected streaming source fails. */
+/** GameList holds today's ESPN games and the currently pinned menu bar game. */
 export interface GameList {
   games: Game[];
-  site: string;
-  sourceError: string;
-  needsVerification: boolean;
   pinned?: Game;
 }
 
@@ -107,6 +86,12 @@ export interface Leader {
   value: string;
   /** "9/12 FG, 2/2 FT" */
   detail: string;
+}
+
+/** P2PSettings configures optional WebRTC P2P segment sharing in the built-in player. */
+export interface P2PSettings {
+  enabled: boolean;
+  trackers?: string[];
 }
 
 /** ScheduledGame is an upcoming game from ESPN's schedule. */
@@ -126,12 +111,10 @@ export interface ScheduledGame {
  * directory.
  */
 export interface Settings {
-  /** an origin, e.g. "https://v2.streameast.ga" */
-  site: string;
-  /** provider ID: "streameast" */
-  provider?: string;
-  /** the server last watched, 1 when 0 */
-  server?: number;
+  /** game ID -> user-supplied stream URL */
+  streams?: Record<string, string>;
+  /** optional P2P player settings */
+  p2p: P2PSettings;
   /** game whose live score is in the menu bar */
   pinned?: Game;
 }
@@ -155,7 +138,7 @@ export interface Team {
 
 // ---- Services ----
 
-/** NBA is the service the game list calls. */
+/** NBA is the service the frontend calls. */
 export const NBA = {
   /**
    * Detail returns ESPN's account of a game: its line score, team stats and
@@ -165,23 +148,17 @@ export const NBA = {
     return call("NBA.Detail", game);
   },
   /**
-   * Domains checks the known domains, and the current one, at once, and lists
-   * their availability, with working sources first.
-   */
-  domains(): Promise<Domain[]> {
-    return call("NBA.Domains");
-  },
-  /**
-   * Games lists today's NBA games from the site and ESPN independently, and
-   * reports source failures separately so scores remain available.
+   * Games lists today's NBA games from ESPN and enriches them with any
+   * user-configured stream URLs from the active StreamProvider.
    */
   games(): Promise<GameList> {
     return call("NBA.Games");
   },
-  /**
-   * Pin puts game's live score in the menu bar, replacing any pinned game.
-   * Clicking the menu bar score opens the game's player.
-   */
+  /** OpenStream opens any validated user-supplied stream URL in the built-in player window. */
+  openStream(title: string, streamURL: string): Promise<void> {
+    return call("NBA.OpenStream", title, streamURL);
+  },
+  /** Pin puts game's live score in the menu bar, replacing any pinned game. */
   pin(game: Game): Promise<Settings> {
     return call("NBA.Pin", game);
   },
@@ -189,14 +166,15 @@ export const NBA = {
   schedule(): Promise<ScheduledGame[]> {
     return call("NBA.Schedule");
   },
-  /**
-   * SetSite checks that site, a domain or URL such as "streameast.ga", lists
-   * NBA games, and makes it the site the app uses.
-   */
-  setSite(site: string): Promise<Settings> {
-    return call("NBA.SetSite", site);
+  /** SetGameStream attaches or clears a user-supplied stream URL for a game. */
+  setGameStream(gameID: string, streamURL: string): Promise<Settings> {
+    return call("NBA.SetGameStream", gameID, streamURL);
   },
-  /** Settings returns the current settings. */
+  /** SetP2PSettings saves optional P2P playback preferences for the player. */
+  setP2PSettings(cfg: P2PSettings): Promise<Settings> {
+    return call("NBA.SetP2PSettings", cfg);
+  },
+  /** Settings returns a snapshot of the current settings. */
   settings(): Promise<Settings> {
     return call("NBA.Settings");
   },
@@ -204,17 +182,7 @@ export const NBA = {
   unpin(): Promise<Settings> {
     return call("NBA.Unpin");
   },
-  /**
-   * VerifySource opens the source in the app's browser so the user can complete
-   * its verification. Subsequent list requests use that same browser session.
-   */
-  verifySource(site: string): Promise<Settings> {
-    return call("NBA.VerifySource", site);
-  },
-  /**
-   * Watch opens the game in a player window, or brings its window forward
-   * when it is already open.
-   */
+  /** Watch opens the resolved stream for game in the built-in player window. */
   watch(game: Game): Promise<void> {
     return call("NBA.Watch", game);
   },

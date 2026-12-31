@@ -9,7 +9,7 @@
   <body>
     <header class="titlebar">
       <div class="titlebar-controls">
-        <select id="source-select" class="source-select" aria-label="Streaming source"></select>
+        <button id="open-stream" class="titlebar-action" type="button">Open Stream</button>
         <button id="refresh" class="titlebar-btn" aria-label="Refresh">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
@@ -21,10 +21,6 @@
     </header>
 
     <p id="error" class="error" hidden></p>
-    <div id="source-status" class="source-status" role="status" hidden>
-      <span id="source-message"></span>
-      <button id="verify-source" type="button" hidden>Verify source</button>
-    </div>
     <main id="games"></main>
 
     <section id="schedule">
@@ -36,6 +32,36 @@
       <div class="detail">
         <button id="detail-close" class="detail-close" aria-label="Close" autofocus>×</button>
         <div id="detail-body"></div>
+      </div>
+    </dialog>
+
+    <dialog id="stream-dialog" class="detail-overlay" aria-label="Open stream and player settings">
+      <div class="detail stream-modal">
+        <button id="stream-close" class="detail-close" aria-label="Close">×</button>
+        <h3>Open Stream</h3>
+        <form id="stream-form" class="stream-form">
+          <label class="field">
+            <span>Stream URL (HLS .m3u8 or direct media)</span>
+            <input id="stream-url" type="url" placeholder="https://example.com/live/index.m3u8" />
+          </label>
+          <label class="field">
+            <span>Title (optional)</span>
+            <input id="stream-title" type="text" placeholder="Stream Player" />
+          </label>
+          <label class="check-field">
+            <input id="p2p-enabled" type="checkbox" />
+            <span>Enable optional WebRTC P2P segment sharing</span>
+          </label>
+          <label class="field">
+            <span>P2P Signaling Trackers (optional, one wss:// URL per line)</span>
+            <textarea id="p2p-trackers" rows="2" placeholder="wss://tracker.example.com"></textarea>
+          </label>
+          <p id="stream-error" class="error" hidden></p>
+          <div class="stream-actions">
+            <button id="save-p2p" type="button" class="btn-secondary">Save P2P Settings</button>
+            <button type="submit" class="dwatch">Open Player</button>
+          </div>
+        </form>
       </div>
     </dialog>
 

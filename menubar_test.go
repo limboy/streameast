@@ -22,14 +22,19 @@ func TestMenuBarTitle(t *testing.T) {
 		t.Errorf("menuBarTitle fallback = %q, want %q", got, "THU 0–0 UTAH")
 	}
 
-	if got := menuBarToolTip(game); got != "Some Team @ Utah Jazz · Live — click to watch" {
+	if got := menuBarToolTip(game); got != "Some Team @ Utah Jazz · Live — click to open" {
 		t.Errorf("menuBarToolTip = %q", got)
+	}
+
+	game.StreamURL = "https://cdn.example.com/live.m3u8"
+	if got := menuBarToolTip(game); got != "Some Team @ Utah Jazz · Live — click to watch" {
+		t.Errorf("menuBarToolTip with stream = %q", got)
 	}
 }
 
 func TestPinnedFromEvents(t *testing.T) {
 	game := Game{
-		ESPNID: "401", Path: "/nba/test/", Live: true,
+		ID: "401", ESPNID: "401", Live: true,
 		Away: Team{Name: "Oklahoma City Thunder", Short: "Thunder"},
 		Home: Team{Name: "Cleveland Cavaliers", Short: "Cavaliers"},
 	}
@@ -59,10 +64,10 @@ func TestPinnedFromEvents(t *testing.T) {
 }
 
 func TestPinRejectsNonLive(t *testing.T) {
-	n := &NBA{}
+	n := newNBA()
 	for _, game := range []Game{
-		{Path: "/nba/test/", Final: true},
-		{Path: "/nba/test/"},
+		{ID: "401", Final: true},
+		{ID: "401"},
 		{Live: true},
 	} {
 		if _, err := n.Pin(game); err == nil {
@@ -72,16 +77,16 @@ func TestPinRejectsNonLive(t *testing.T) {
 }
 
 func TestPinUnpin(t *testing.T) {
-	n := &NBA{wake: make(chan struct{}, 1)}
-	game := Game{Path: "/nba/test/", Live: true}
+	n := newNBA()
+	game := Game{ID: "401", ESPNID: "401", Live: true}
 	settings, err := n.Pin(game)
-	if err != nil || settings.Pinned == nil || settings.Pinned.Path != game.Path {
+	if err != nil || settings.Pinned == nil || settings.Pinned.key() != "401" {
 		t.Fatalf("Pin = %+v, %v", settings.Pinned, err)
 	}
 	if len(n.wake) != 1 {
 		t.Error("Pin did not wake the menu bar loop")
 	}
-	if p := n.pinnedGame(); p == nil || p.Path != game.Path {
+	if p := n.pinnedGame(); p == nil || p.key() != "401" {
 		t.Errorf("pinnedGame = %+v", p)
 	}
 	<-n.wake
@@ -99,9 +104,9 @@ func TestPinUnpin(t *testing.T) {
 }
 
 func TestUnpinGameAndUpdatePinnedLive(t *testing.T) {
-	n := &NBA{}
-	a := Game{Path: "/a/", Live: true}
-	b := Game{Path: "/b/", Live: true}
+	n := newNBA()
+	a := Game{ID: "401", ESPNID: "401", Live: true}
+	b := Game{ID: "402", ESPNID: "402", Live: true}
 	n.settings.Pinned = &a
 
 	updated := a
@@ -109,7 +114,7 @@ func TestUnpinGameAndUpdatePinnedLive(t *testing.T) {
 	if !n.updatePinnedLive(updated) || n.pinnedGame().Status != "Q4" {
 		t.Error("updatePinnedLive did not update the pinned game")
 	}
-	if n.updatePinnedLive(b) || n.pinnedGame().Path != "/a/" {
+	if n.updatePinnedLive(b) || n.pinnedGame().key() != "401" {
 		t.Error("updatePinnedLive touched a different game")
 	}
 	if n.unpinGame(b) || n.pinnedGame() == nil {
@@ -130,11 +135,11 @@ func TestDropStalePin(t *testing.T) {
 		game Game
 		keep bool
 	}{
-		{"live", Game{Path: "/x/", Live: true, Start: now.Add(-2 * time.Hour).Unix()}, true},
-		{"no start", Game{Path: "/x/", Live: true}, true},
-		{"no path", Game{Live: true, Start: now.Unix()}, false},
-		{"final", Game{Path: "/x/", Final: true, Start: now.Unix()}, false},
-		{"old", Game{Path: "/x/", Live: true, Start: now.Add(-13 * time.Hour).Unix()}, false},
+		{"live", Game{ID: "401", Live: true, Start: now.Add(-2 * time.Hour).Unix()}, true},
+		{"no start", Game{ID: "401", Live: true}, true},
+		{"no id", Game{Live: true, Start: now.Unix()}, false},
+		{"final", Game{ID: "401", Final: true, Start: now.Unix()}, false},
+		{"old", Game{ID: "401", Live: true, Start: now.Add(-13 * time.Hour).Unix()}, false},
 	}
 	for _, tt := range tests {
 		s := Settings{Pinned: &tt.game}
