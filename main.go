@@ -267,11 +267,14 @@ func (n *NBA) Schedule(ctx context.Context) ([]ScheduledGame, error) {
 
 // Watch opens the resolved stream for game in the built-in player window.
 func (n *NBA) Watch(ctx context.Context, game Game) error {
-	src, ok := n.streamProvider().Resolve(ctx, game)
-	if !ok {
-		return errors.New("no stream URL configured for this game")
+	if src, ok := n.streamProvider().Resolve(ctx, game); ok {
+		openStreamPlayer(game.key(), *src)
+		return nil
 	}
-	openStreamPlayer(game.key(), *src)
+	if game.Final || game.key() == "" || game.Home.Name == "" || game.Away.Name == "" {
+		return errors.New("no stream available for this game")
+	}
+	openPlayerWindow(game.key(), streamEastOptions(game))
 	return nil
 }
 

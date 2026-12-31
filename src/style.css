@@ -49,109 +49,8 @@ body {
   left: 0;
   right: 0;
   height: var(--mygo-titlebar-height, 40px);
-  padding-left: var(--mygo-titlebar-inset-left, 76px);
-  padding-right: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
   background: var(--bg);
   z-index: 1000;
-}
-
-.titlebar-controls {
-  --app-region: no-drag;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.titlebar-action {
-  --app-region: no-drag;
-  height: 28px;
-  padding: 0 10px;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg);
-  background-color: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.titlebar-action:hover {
-  background-color: var(--card-hover);
-  border-color: var(--line-hover);
-}
-
-.titlebar-action:focus-visible {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.titlebar-btn {
-  --app-region: no-drag;
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  color: var(--muted);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.titlebar-btn:hover {
-  color: var(--fg);
-  background: var(--card-hover);
-  border-color: var(--line-hover);
-}
-
-.titlebar-btn svg {
-  width: 15px;
-  height: 15px;
-  pointer-events: none;
-}
-
-.titlebar-btn.busy svg {
-  animation: spin 0.8s linear infinite;
-}
-
-.refresh-tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  padding: 5px 9px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--fg);
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(-3px);
-  transition: opacity 0.15s ease, transform 0.15s ease;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
-  z-index: 1001;
-}
-
-.titlebar-btn:hover .refresh-tooltip:not(:empty) {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-@keyframes spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 .muted {
@@ -162,10 +61,6 @@ button {
   font: inherit;
   font-size: 13px;
   color: inherit;
-}
-
-.busy {
-  opacity: 0.5;
 }
 
 .stream-status {

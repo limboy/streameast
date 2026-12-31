@@ -70,7 +70,7 @@ function pinButton(game: Game) {
 function watchButton(game: Game) {
   const b = el("button", "game-watch");
   b.type = "button";
-  b.title = `Watch ${game.away.name} @ ${game.home.name}`;
+  b.title = `Watch ${game.away.name} @ ${game.home.name}${game.streamUrl ? "" : " on StreamEast"}`;
   b.setAttribute("aria-label", b.title);
   b.innerHTML =
     '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 3.2v9.6a.6.6 0 0 0 .92.51l7.6-4.8a.6.6 0 0 0 0-1.02l-7.6-4.8A.6.6 0 0 0 4 3.2Z"/></svg>';
@@ -155,9 +155,9 @@ function card(game: Game) {
   }
   c.append(action);
 
-  if (game.live || (!game.final && game.streamUrl)) {
+  if (!game.final) {
     const tools = el("div", "game-tools");
-    if (!game.final && game.streamUrl) tools.append(watchButton(game));
+    tools.append(watchButton(game));
     if (game.live) tools.append(pinButton(game));
     c.append(tools);
   }
@@ -279,7 +279,7 @@ function detailStreamSection(game: Game) {
   const section = el("div", "detail-stream");
   const input = el("input", "detail-stream-input");
   input.type = "url";
-  input.placeholder = "Attach authorized HLS (.m3u8) or media URL…";
+  input.placeholder = "Leave blank to use StreamEast";
   input.value = game.streamUrl ?? "";
 
   const save = el("button", "btn-secondary", "Save URL");
@@ -344,7 +344,7 @@ function renderDetail(d: GameDetail, game: Game) {
   if (d.venue) meta.append(el("span", "dvenue", d.venue));
 
   const current = latestGames.find((g) => gameKey(g) === gameKey(game)) ?? game;
-  if (!d.final && current.streamUrl) {
+  if (!d.final) {
     const watch = el("button", "dwatch", "Watch stream");
     watch.type = "button";
     watch.onclick = () => {
@@ -360,7 +360,7 @@ function renderDetail(d: GameDetail, game: Game) {
   root.append(head);
 
   if (!d.final) {
-    root.append(el("h4", "", "Stream URL"), detailStreamSection(current));
+    root.append(el("h4", "", "Custom stream URL (optional)"), detailStreamSection(current));
   }
 
   if (d.periods.length) root.append(lineScore(d));
@@ -494,7 +494,6 @@ detailOverlay.addEventListener("cancel", (e) => {
 
 // ---- Open Stream & P2P Settings dialog ----
 
-const openStreamBtn = $<HTMLButtonElement>("#open-stream");
 const streamDialog = $<HTMLDialogElement>("#stream-dialog");
 const streamCloseBtn = $<HTMLButtonElement>("#stream-close");
 const streamForm = $<HTMLFormElement>("#stream-form");
@@ -529,7 +528,6 @@ function closeStreamDialog() {
   document.body.classList.remove("detail-open");
 }
 
-openStreamBtn.addEventListener("click", () => void openStreamDialog());
 streamCloseBtn.addEventListener("click", closeStreamDialog);
 streamDialog.addEventListener("click", (e) => {
   if (e.target === streamDialog) closeStreamDialog();
@@ -633,51 +631,15 @@ async function loadScheduleOnce() {
   days.replaceChildren(...groups);
 }
 
-const refreshBtn = $<HTMLButtonElement>("#refresh");
-const refreshTooltip = $<HTMLSpanElement>("#refresh-tooltip");
-
-let lastRefreshed: Date | null = null;
-let loadingRefreshes = 0;
 let gamesLoading = false;
 let gamesRequest = 0;
 let refreshFailures = 0;
-
-function updateRefreshTooltip() {
-  if (gamesLoading || loadingRefreshes > 0) {
-    refreshTooltip.textContent = "Refreshing…";
-    return;
-  }
-  if (!lastRefreshed) {
-    refreshTooltip.textContent = "Not refreshed yet";
-    return;
-  }
-  const timeStr = lastRefreshed.toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-  refreshTooltip.textContent = `Updated ${timeStr}`;
-}
-
-function setBusy(busy: boolean) {
-  if (busy) {
-    loadingRefreshes++;
-    refreshBtn.classList.add("busy");
-  } else {
-    loadingRefreshes = Math.max(0, loadingRefreshes - 1);
-    if (loadingRefreshes === 0) {
-      refreshBtn.classList.remove("busy");
-    }
-  }
-  updateRefreshTooltip();
-}
 
 async function refresh(force = false) {
   if (gamesLoading && !force) return;
   const request = ++gamesRequest;
   const pinRev = pinRevision;
   gamesLoading = true;
-  setBusy(true);
   try {
     const today = dayKey(new Date());
     const result = await NBA.games();
@@ -699,7 +661,6 @@ async function refresh(force = false) {
     ].filter((g): g is HTMLElement => g !== null);
     list.replaceChildren(...groups);
     list.hidden = !games.length;
-    lastRefreshed = new Date();
     refreshFailures = 0;
   } catch (err) {
     if (request !== gamesRequest) return;
@@ -709,24 +670,17 @@ async function refresh(force = false) {
     $("#error").hidden = false;
   } finally {
     if (request === gamesRequest) gamesLoading = false;
-    setBusy(false);
   }
 }
 
-async function triggerRefresh() {
-  await Promise.allSettled([refresh(true), loadSchedule()]);
-}
-
-refreshBtn.addEventListener("click", () => {
-  void triggerRefresh();
-});
-
-refreshBtn.addEventListener("mouseenter", updateRefreshTooltip);
-
 document.addEventListener("keydown", (e) => {
-  if (e.metaKey && e.key === "r") {
+  if (!e.metaKey && !e.ctrlKey) return;
+  if (e.key === "r") {
     e.preventDefault();
-    void triggerRefresh();
+    void Promise.allSettled([refresh(true), loadSchedule()]);
+  } else if (e.key === "o") {
+    e.preventDefault();
+    if (!detailOverlay.open && !streamDialog.open) void openStreamDialog();
   }
 });
 

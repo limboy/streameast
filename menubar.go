@@ -149,17 +149,15 @@ func (n *NBA) updatePinnedLive(game Game) bool {
 	if n.settings.Pinned == nil || n.settings.Pinned.key() != game.key() {
 		return false
 	}
-	if game.StreamURL == "" && n.settings.Streams != nil {
-		game.StreamURL = n.settings.Streams[game.key()]
-	}
+	// A custom stream may have been saved or cleared during the ESPN request.
+	game.StreamURL = n.settings.Pinned.StreamURL
 	g := game
 	n.settings.Pinned = &g
 	return true
 }
 
-// newPinnedTray makes the menu bar item showing game's score. Clicking it
-// opens the game's player if a stream URL is configured, or brings the main
-// window forward.
+// newPinnedTray makes the menu bar item showing game's score. Clicking it opens
+// the game's player.
 func (n *NBA) newPinnedTray(game Game) *mygo.Tray {
 	opts := mygo.TrayOptions{
 		ID:             "pinned-score",
@@ -192,7 +190,7 @@ func (n *NBA) newPinnedTray(game Game) *mygo.Tray {
 
 func (n *NBA) pinnedMenu() *mygo.Menu {
 	items := []*mygo.MenuItem{}
-	if game := n.pinnedGame(); game != nil && game.StreamURL != "" {
+	if game := n.pinnedGame(); game != nil && !game.Final {
 		items = append(items, &mygo.MenuItem{
 			Label: "Watch Stream",
 			Click: func(*mygo.MenuItem, *mygo.Window) { n.openPinnedGame() },
@@ -212,8 +210,7 @@ func updatePinnedTray(tray *mygo.Tray, game Game) {
 	tray.SetToolTip(menuBarToolTip(game))
 }
 
-// openPinnedGame opens the player when the pinned game has a stream URL,
-// otherwise brings the main window forward.
+// openPinnedGame opens the player or falls back to the main window.
 func (n *NBA) openPinnedGame() {
 	game := n.pinnedGame()
 	if game == nil {
@@ -237,7 +234,7 @@ func menuBarTitle(game Game) string {
 func menuBarToolTip(game Game) string {
 	status := cmp.Or(game.Status, "Live")
 	action := "click to open"
-	if game.StreamURL != "" {
+	if !game.Final && (game.Live || game.StreamURL != "") {
 		action = "click to watch"
 	}
 	return fmt.Sprintf("%s @ %s · %s — %s", game.Away.Name, game.Home.Name, status, action)

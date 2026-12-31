@@ -4,20 +4,18 @@ import (
 	"cmp"
 	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo"
 )
 
 type playerWindow struct {
-	win *mygo.Window
-	url string
+	win       *mygo.Window
+	url       string
+	untrusted bool
 }
 
-var players = struct {
-	sync.Mutex
-	byKey map[string]*playerWindow
-}{byKey: map[string]*playerWindow{}}
+// Only the main thread accesses players, including the window close callbacks.
+var players = map[string]*playerWindow{}
 
 // playerPageURL builds the app-internal player page route for src.
 func playerPageURL(src StreamSource) string {
@@ -65,59 +63,57 @@ func allowedPlayerNavigation(target string) bool {
 // openStreamPlayer opens src in a dedicated player window, or focuses and
 // updates the existing window for key.
 func openStreamPlayer(key string, src StreamSource) {
-	route := playerPageURL(src)
-	key = cmp.Or(strings.TrimSpace(key), src.URL)
-
-	players.Lock()
-	existing := players.byKey[key]
-	if existing != nil && !existing.win.IsDestroyed() {
-		changed := existing.url != route
-		existing.url = route
-		win := existing.win
-		players.Unlock()
-		if changed {
-			_ = win.Page().LoadURL(route)
-		}
-		win.Show()
-		win.Focus()
-		return
-	}
-	players.Unlock()
-
-	win := mygo.NewWindow(mygo.WindowOptions{
+	openPlayerWindow(cmp.Or(strings.TrimSpace(key), src.URL), mygo.WindowOptions{
 		Title:                cmp.Or(src.Title, "Stream Player"),
-		Width:                1280,
-		Height:               760,
-		MinWidth:             480,
-		MinHeight:            300,
-		BackgroundColor:      "#0b0d12",
-		StateKey:             "player",
+		URL:                  playerPageURL(src),
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TitleBarHeight:       40,
 		TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
-		URL:                  route,
-		Page: mygo.PageOptions{
-			UserAgent: userAgent,
-		},
+		Page:                 mygo.PageOptions{UserAgent: userAgent},
 	})
+}
 
-	players.Lock()
-	players.byKey[key] = &playerWindow{win: win, url: route}
-	players.Unlock()
-
-	win.OnClosed(func() {
-		players.Lock()
-		if cur := players.byKey[key]; cur != nil && cur.win == win {
-			delete(players.byKey, key)
+func openPlayerWindow(key string, opts mygo.WindowOptions) {
+	mygo.RunOnMain(func() {
+		if existing := players[key]; existing != nil && !existing.win.IsDestroyed() {
+			if existing.untrusted == opts.Page.Untrusted {
+				if existing.url != opts.URL {
+					_ = existing.win.Page().LoadURL(opts.URL)
+					existing.url = opts.URL
+				}
+				existing.win.Show()
+				existing.win.Focus()
+				return
+			}
+			// Window trust and the title bar are set at creation. Replace the
+			// web view when switching between a custom URL and StreamEast.
+			existing.win.Destroy()
 		}
-		players.Unlock()
-	})
 
-	page := win.Page()
-	page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
-	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
-		if !allowedPlayerNavigation(e.URL) {
-			e.PreventDefault()
+		opts.Width, opts.Height = 1280, 760
+		opts.MinWidth, opts.MinHeight = 480, 300
+		opts.BackgroundColor = "#0b0d12"
+		opts.StateKey = "player"
+		win := mygo.NewWindow(opts)
+
+		players[key] = &playerWindow{win: win, url: opts.URL, untrusted: opts.Page.Untrusted}
+		win.OnClosed(func() {
+			if cur := players[key]; cur != nil && cur.win == win {
+				delete(players, key)
+			}
+		})
+
+		page := win.Page()
+		page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
+		if opts.Page.Untrusted {
+			page.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
+			page.OnWillNavigate(streamEastNavigation())
+			return
 		}
+		page.OnWillNavigate(func(e *mygo.NavigateEvent) {
+			if !allowedPlayerNavigation(e.URL) {
+				e.PreventDefault()
+			}
+		})
 	})
 }
