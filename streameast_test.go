@@ -10,8 +10,8 @@ import (
 func TestStreamEastWindow(t *testing.T) {
 	game := Game{Away: Team{Name: "Houston Rockets", Short: "Rockets"}, Home: Team{Name: "Golden State Warriors", Short: "Warriors"}}
 	opts := streamEastOptions(game)
-	if opts.URL != "https://streameasttv.us/#nba" || !opts.Page.Untrusted || opts.Page.PreloadAllFrames {
-		t.Fatal("StreamEast must open the NBA listing in an untrusted window with only a top-frame preload")
+	if opts.URL != "https://streameasttv.us/#nba" || !opts.Page.Untrusted || !opts.Page.PreloadAllFrames {
+		t.Fatal("StreamEast needs an untrusted window with click protection in every frame")
 	}
 	if !strings.Contains(opts.Page.PreloadScript, `["Houston Rockets","Golden State Warriors"]`) {
 		t.Fatal("missing matchup in listing script")

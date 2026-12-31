@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 const script = await Bun.file(new URL("../streameast.js", import.meta.url)).text();
-const run = new Function("document", "location", "MutationObserver", "teams", `(${script})(teams)`);
+const run = new Function("document", "location", "MutationObserver", "teams", "window", `(${script})(teams)`);
 const link = new URL("https://golygoals.com/us/us.html?p=us&d=golygoals.com&id=6785&ref=streameasttv.us");
 
 function row(tag: string, title: string, url = link) {
@@ -32,13 +32,31 @@ function listing(teams: string[], rows: ReturnType<typeof row>[]) {
     disconnect() {}
   }
   const location = { pathname: "/", replace(url: string) { navigate = url; } };
-  run(document, location, Observer, teams);
+  const window = {} as { top?: unknown };
+  window.top = window;
+  run(document, location, Observer, teams, window);
   expect(navigate).toBe("");
   list.querySelectorAll = () => rows;
   list.textContent = "";
   render();
   return { navigate, message: panel.textContent };
 }
+
+test("embedded players get click protection without the listing or top-level layout", () => {
+  const sheets: { textContent: string }[] = [];
+  const document = {
+    addEventListener(_name: string, fn: () => void) { fn(); },
+    createElement: () => ({ textContent: "" }),
+    head: { append(style: { textContent: string }) { sheets.push(style); } },
+  };
+  const frame = { top: {}, open: () => "popup" };
+  run(document, { pathname: "/frame.html" }, null, ["Utah Jazz", "New York Knicks"], frame);
+  expect(frame.open()).toBeNull();
+  expect(sheets).toHaveLength(1);
+  expect(sheets[0].textContent).toContain("div:empty");
+  expect(sheets[0].textContent).toContain("pointer-events: none !important");
+  expect(sheets[0].textContent).not.toContain("#streamTabs");
+});
 
 test("selects both NBA teams in either order, including LA aliases", () => {
   const teams = ["LA Clippers", "New York Knicks"];

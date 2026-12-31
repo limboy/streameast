@@ -22,9 +22,10 @@ func streamEastOptions(game Game) mygo.WindowOptions {
 		Title: game.Title() + " · StreamEast",
 		URL:   streamEastNBA,
 		Page: mygo.PageOptions{
-			Untrusted:     true,
-			UserAgent:     userAgent,
-			PreloadScript: streamEastScript + "(" + string(teams) + ");",
+			Untrusted:        true,
+			UserAgent:        userAgent,
+			PreloadAllFrames: true,
+			PreloadScript:    streamEastScript + "(" + string(teams) + ");",
 		},
 	}
 }
