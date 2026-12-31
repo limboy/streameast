@@ -51,6 +51,8 @@ export interface Game {
   status: string;
   /** e.g. "East Semifinals - Game 2" */
   round?: string;
+  /** the site streams it to its Pro members only */
+  pro?: boolean;
 }
 
 /**

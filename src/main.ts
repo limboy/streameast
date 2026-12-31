@@ -122,7 +122,9 @@ function card(game: Game) {
   action.type = "button";
   action.title = game.final
     ? `Final: ${game.away.name} ${game.away.score} – ${game.home.score} ${game.home.name}`
-    : game.path ? `Watch ${game.away.name} @ ${game.home.name}` : "Stream unavailable";
+    : !game.path ? "Stream unavailable"
+    : game.pro ? `${game.away.name} @ ${game.home.name}: no free stream, Pro members only`
+    : `Watch ${game.away.name} @ ${game.home.name}`;
   action.disabled = !game.final && !game.path;
   action.onclick = () => (game.final ? openDetail(game) : NBA.watch(game));
   const head = el("div", "head");
@@ -139,6 +141,11 @@ function card(game: Game) {
   if (game.round) action.append(el("span", "game-round muted", game.round));
   action.append(team(game.away, "away"), team(game.home, "home"));
   if (!game.final && !game.path) action.append(el("span", "stream-status muted", "Stream unavailable"));
+  if (!game.final && game.path && game.pro) {
+    const note = el("span", "stream-status muted");
+    note.append(el("span", "pill pro", "PRO"), " No free stream");
+    action.append(note);
+  }
   c.append(action);
   // A live game's card starts the stream, so its details and menu bar pin
   // open from their own buttons.

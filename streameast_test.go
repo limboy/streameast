@@ -3,6 +3,7 @@ package main
 import (
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"golang.org/x/net/html"
@@ -42,6 +43,27 @@ func TestParseGames(t *testing.T) {
 	}
 	if g != want {
 		t.Errorf("first game:\n got %+v\nwant %+v", g, want)
+	}
+}
+
+func TestParseGamesPro(t *testing.T) {
+	card := func(path, attrs string) string {
+		return `<div class="m-card m-card--live" ` + attrs + `><a class="m-card__link" href="` + path + `"></a></div>`
+	}
+	doc, err := html.Parse(strings.NewReader(
+		card("/nba/free/", "") + card("/nba/pro/", `data-pro-only="1"`) + card("/nba/off/", `data-pro-only="0"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, _ := url.Parse("https://v2.streameast.ga/nba-streams/")
+	games := parseGames(doc, final)
+	if len(games) != 3 {
+		t.Fatalf("got %d games, want 3", len(games))
+	}
+	for _, g := range games {
+		if want := g.Path == "/nba/pro/"; g.Pro != want {
+			t.Errorf("%s: Pro = %v, want %v", g.Path, g.Pro, want)
+		}
 	}
 }
 

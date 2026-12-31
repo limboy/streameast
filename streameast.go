@@ -69,6 +69,7 @@ type Game struct {
 	Final  bool   `json:"final"`           // the game ended
 	Status string `json:"status"`          // the period of a live game, "4th", "Halftime", or "Final"
 	Round  string `json:"round,omitempty"` // e.g. "East Semifinals - Game 2"
+	Pro    bool   `json:"pro,omitempty"`   // the site streams it to its Pro members only
 }
 
 // Title is how windows name the game.
@@ -158,6 +159,7 @@ func parseGames(doc *html.Node, final *url.URL) []Game {
 			ESPNID: attr(card, "data-espn-event-id"),
 			Path:   path,
 			Live:   hasClass(card, "m-card--live"),
+			Pro:    attr(card, "data-pro-only") == "1",
 		}
 		g.Start, _ = strconv.ParseInt(attr(card, "data-time"), 10, 64)
 		names := strings.SplitN(attr(card, "data-team-names"), "|", 2)
