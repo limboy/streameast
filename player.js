@@ -205,9 +205,14 @@
       const msg = document.createElement("div");
       msg.id = "nba-msg";
       const head = document.createElement("b");
-      head.textContent = "No stream on this server";
+      // The site keeps some games for its paying members: every server is
+      // Pro and the player is a gate, so another server won't help.
+      const proOnly = !seServers.length && document.querySelector('#se-player-root[data-state="gate"]');
+      head.textContent = proOnly ? "No free stream for this game" : "No stream on this server";
       const sub = document.createElement("span");
-      sub.textContent = cfg.live
+      sub.textContent = proOnly
+        ? "StreamEast offers this game to Pro members only."
+        : cfg.live
         ? "This game is live, but this server has no stream. Try another server, or Reload."
         : "Streams usually start shortly before tip-off. Try another server, or Reload.";
       msg.append(head, sub);
