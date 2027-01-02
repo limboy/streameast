@@ -107,7 +107,9 @@ func openPlayerWindow(key string, opts mygo.WindowOptions) {
 		page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 		if opts.Page.Untrusted {
 			page.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
-			page.OnWillNavigate(streamEastNavigation())
+			guard := newStreamEastGuard()
+			page.OnWillNavigate(guard.willNavigate)
+			page.OnDidNavigate(guard.didNavigate)
 			return
 		}
 		page.OnWillNavigate(func(e *mygo.NavigateEvent) {

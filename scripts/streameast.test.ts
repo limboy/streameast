@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 const script = await Bun.file(new URL("../streameast.js", import.meta.url)).text();
 const run = new Function("document", "location", "MutationObserver", "teams", "window", `(${script})(teams)`);
-const link = new URL("https://golygoals.com/us/us.html?p=us&d=golygoals.com&id=6785&ref=streameasttv.us");
+const link = new URL("https://golygoals.com/us/us.html?p=us&d=golygoals.com&id=6785&ref=streamseast.club");
 
 function row(tag: string, title: string, url = link) {
   return {
@@ -74,7 +74,7 @@ test("selects both NBA teams in either order, including LA aliases", () => {
 test("missing matchup or link offers retry without opening another game", () => {
   for (const rows of [
     [row("NBA", "Utah Jazz vs Phoenix Suns")],
-    [row("NBA", "Utah Jazz vs New York Knicks", new URL("https://streameasttv.us/#"))],
+    [row("NBA", "Utah Jazz vs New York Knicks", new URL("https://streamseast.club/#"))],
     [],
   ]) {
     const result = listing(["Utah Jazz", "New York Knicks"], rows);
